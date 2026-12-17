@@ -1,0 +1,37 @@
+#pragma once
+// The quick menu: the port's settings at any time, opened with F1 or BACK + START on a controller, so display and
+// graphics settings can be tried without the game's own menus, and from OPTIONS > PC GRAPHICS (game/options_menu.cpp).
+// Its pages and rows are in quick_settings.cpp. A controller, the keyboard or the mouse works it; the game gets no
+// controller input while it is open, and stands still (game/pause.cpp).
+// Adapted from the Links 2004 port's quick menu.
+#include <string>
+#include <vector>
+
+#include "core/input.h"
+
+namespace gv {
+
+// a setting on a page: Left and Right step it; with `confirm`, A asks that and runs `run` on yes
+struct QuickRow {
+    std::string label;
+    std::string (*value)();
+    void (*step)(int dir);
+    const char* confirm = nullptr;
+    void (*run)() = nullptr;
+};
+struct QuickPage {
+    const char* title;
+    std::vector<QuickRow> rows;
+};
+const std::vector<QuickPage>& QuickPages();  // quick_settings.cpp
+
+bool QuickMenuOpen();
+// from the game's thread: opens the menu at the next frame (OPTIONS > PC GRAPHICS)
+void OpenQuickMenu();
+// GameInfo::ui: opens and closes the menu and draws it, inside the ImGui frame
+void DrawQuickMenu();
+// GameInfo::pad: BACK + START, the menu's own reading of the controllers, and nothing to the game while the menu is
+// open or until every button is let go after it closes
+void QuickPad(int port, input::Pad& pad);
+
+}  // namespace gv

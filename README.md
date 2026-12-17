@@ -1,0 +1,156 @@
+# Gunvalkyrie - XBE Recomp
+
+An unofficial native PC port of the original Xbox version of Gunvalkyrie (Smilebit, 2002), made with static recompilation and built as a 64-bit Windows executable. The game's x86 code is translated to C++ ahead of time. The Xbox kernel, Direct3D and DirectSound calls are implemented on Windows. Everything is drawn with Direct3D 12 and played through XAudio2.
+
+This port is made with the [Xbox XBE Recomp](https://github.com/TGP482/XboxXBE-Recomp) tool by TGP482.
+
+> [!NOTE]
+> This project does not include any game assets or game code. You must provide the files from your own legally acquired copy of the game to build or play. The recompiled code is built on your PC from your own copy.
+
+## Installation
+The latest version can be downloaded from the [Releases](../../releases) page.
+
+1. Extract the zip anywhere you like.
+2. Put your game files in the `assets` folder: a disc image (`.iso`), or the extracted files, `default.xbe` with the `data` and `Media` folders beside it.
+3. Run `Gunvalkyrie.exe`. The first start compiles the game's code for your PC behind a progress window. This only happens once.
+
+### Which version of the game you need
+The port is made from the **North American (NTSC-U) release** of Gunvalkyrie for the original Xbox:
+
+| | |
+|---|---|
+| Region | North America (NTSC-U) |
+| Title ID | SE-011 (`5345000B`) |
+| `default.xbe` version | 1, certificate dated 2002-02-01 |
+| `default.xbe` SHA-1 | `ed24196edf52103d03bd294c123ae0ad2e41d346` |
+
+To check extracted files, run `certutil -hashfile default.xbe SHA1` in the folder with your `default.xbe`. Another release (another region or version) will most likely crash.
+
+## Status
+Playable, from the title screen through the hub, the stages and the bosses. The game was built with a very early XDK (4134, January 2002), older than any game the SDK had ported before (4831 and later), so the SDK has a new `sdk/xdk/4134` and some runtime work for it. See [PORTING.md](PORTING.md) for what was done and how.
+
+Goals, in order:
+1. Run exactly as on the Xbox, without bugs or visual glitches. Please report anything that looks or plays differently from the console in the [Issues](../../issues).
+2. Then modern PC features: widescreen, high frame rates (by frame interpolation), higher resolutions (render scale), anti-aliasing and modern controls are done; mouse and keyboard are next.
+
+## Features
+### Quick Menu
+Press **F1**, or **Back + Start** on a controller, at any time, or choose **PC GRAPHICS** in the game's own OPTIONS screen (a row in the gap between EFFECTS VOLUME and BACK TO THE DEFAULT SETTING, made from the screen's own art). It is drawn in the game's own look: brass, valves and glass tubes as on its options screen, the selected setting lit blue with yellow letters, the game's art deco capitals (Okolaks) and its text font (IPAMincho) from the `fonts` folder. Its pages:
+
+| Page | Settings |
+|---|---|
+| **DISPLAY** | Aspect ratio, ultrawide, HUD, cutscene zoom, display mode, resolution, frame rate cap, frame interpolation, V-Sync, FPS counter, skip logos |
+| **GRAPHICS** | Render scale, texture filtering, anti-aliasing (FXAA, SMAA), MSAA, upscaled UI, UI font, build upscaled UI, replacement textures, texture dumping |
+| **SOUND** | Audio output |
+| **CONTROLS** | Modern controls, the left stick strafing or turning, look sensitivity, invert the right stick's up and down (the camera and aim) |
+| **DEBUG** | Stage select |
+
+A controller, the keyboard (arrows, Enter, Q and E for the pages, Esc to close) or the mouse works it, and every change is applied and saved at once. The game stands still while it is open (paused, still drawn behind the menu) and gets no controller input, nor after it closes until every button is let go.
+
+### Stage Select
+**DEBUG > STAGE SELECT** plays any stage, whatever your save has reached: pick one (the ten areas, Valley 1 to Yggdrasill 2, and the five bosses), then at the hub choose **NEXT STAGE**, any area and your character, and the stage you picked loads instead. It is not saved: it is off each time the game starts, and set back to OFF it leaves the hub's choice alone.
+
+### High Frame Rates
+Gunvalkyrie's logic takes one step per frame, so drawing more frames used to speed the whole game up. The game now always runs at its own 60 steps a second, whatever the frame rate cap. With **FRAME INTERPOLATION** on (default) and **FRAME RATE CAP** above 60 (MONITOR'S REFRESH RATE, 75, 90, 100, 120, 144, ...), frames are drawn between the game's: the camera, the level, enemies and the characters move smoothly at the higher rate, at the game's normal speed.
+- Each game frame is drawn again with every object part way between where it was and where it is now, so what you see is up to one game frame (16 ms) behind.
+- Any rate above 60 works, not only multiples of 60: each frame drawn shows the game the right fraction of the way between two of its frames (at 90, two frames for every three drawn: 2/3, then 1/3 and the frame itself, then 2/3 ...), so a 90 Hz screen such as the Steam Deck OLED's gets 90 even frames with the game at its normal speed. With V-Sync on the rate is the cap within the monitor's refresh rate; under it (or with V-Sync off) the frames are spread evenly by the game's own clock. On the Steam Deck, set FRAME RATE CAP to MONITOR'S REFRESH RATE or 90, and leave the Deck's own frame limit off or at 90. If the game reads the screen as 60 Hz there (no frames between with V-Sync on), set the cap to 90 and V-Sync off.
+- The HUD and things made afresh every frame (sparks, some effects) still move 60 times a second.
+- A cap of 60 or below draws the game's own frames only.
+
+### Modern Controls
+**CONTROLS > MODERN CONTROLS** changes the sticks during play only (menus, cutscenes and the in-game menu work as on the console):
+- The **right stick moves the view and the gun sight, and they stay where you leave them** when the stick is let go, up and down and to the sides, instead of springing back to the middle.
+- The stick is read as one direction, so turning it round in a circle moves the view round in a circle, with the same speed at every angle and no catch as it crosses the middle, with **INVERT RIGHT STICK Y** on or off.
+- Held all the way to the left or right and pushed on, the **character turns**, as the left stick does, easing in near the edge. Not while the left stick is clicked: a boost goes the way the left stick points.
+- **LOOK SENSITIVITY** (25% to 300%) sets how fast it moves.
+- **LEFT STICK: STRAFE** (the default): the left stick moves the character the way it points from the view (where the camera and sight look, up to 40 degrees off the way the character faces), any way at the same speed, back as fast as ahead, while it keeps facing ahead, so the stick turned round makes a smooth circle. Turning is the right stick's, at the edge of the view as above. Pointed more back than across, the character plays its back step, moved at the run's speed. Changes of direction are smoothed: pushed from one side to the other, or flicked through the middle, the character slows and speeds up again, and let go, it slows to a stop the way it was going. The game has no strafe of its own, so sideways the character plays its forward run, and its back step is a slower move than the run, so the steps do not quite keep up with the ground.
+- **LEFT STICK: TURN**: the left stick is the console's, ahead and back moving and across turning.
+- Either way, with the left stick clicked the boost moves (dash, side step, back step) go the way it points, as on the console, and **clicking it turns the character to face where the sight is**, so a dash goes straight ahead of the view, a side step straight across it and a back step straight back; the view stays where it was. Clicking the right stick for a quick turn reads the right stick as on the console.
+
+### Widescreen
+Gunvalkyrie only ever drew a 4:3 picture. On a 16:9 or wider display the port draws it in the display's shape: the 3D shows more at the sides at the same height (Hor+), not stretched and not cropped. The game's culling is widened while a frame is drawn, so nothing pops in or out at the new edges, but its logic still sees the original 4:3 view: enemies, aiming and the attract mode's recorded demos play exactly as at 4:3. The HUD, menus and text were made for a 4:3 screen and keep their shape. Menus and text stay in the middle of the screen; the HUD's gauges and weapons move out to the screen's sides (see **HUD** below). Full screen pictures (the loading screens) stay 4:3 between black bars. Fades and screen effects (the boost jets' heat distortion) still cover the whole screen.
+
+- **ASPECT RATIO: AUTO** is widescreen on a 16:9 or wider display and 4:3 on a 4:3 one. **4:3** keeps the original picture between black bars, **WIDESCREEN** is widescreen on any display.
+- **ULTRAWIDE: FILL** (default) fills a display wider than 16:9 (21:9, 32:9) with more at the sides again. **16:9** keeps a 16:9 picture between black bars.
+- **HUD: WIDE** (default) puts the HUD's sides at the screen's sides, as far in as on a 4:3 TV: the shield gauge, the shield and fuel bars on the left, the weapons on the right. The sights and warnings stay in the middle. **4:3** keeps the whole HUD in the 4:3 middle.
+- **CUTSCENE ZOOM**: the cutscenes (the story's stills and its in-engine scenes) are letterboxed by the game, a picture about 2:1 between black bands at the top and bottom of the 4:3 screen. **FILL SCREEN** (default) zooms them to fill the display with no bars at all; the sides of the picture are cut a little (about 7% each on 16:9) so it fills the height. **FIT WIDTH** zooms them to exactly the width they had on the console, nothing cut, with thin bands at the top and bottom. **OFF** leaves them as drawn: the wider 3D between the game's tall bands. Subtitles and text keep their place. The zoom starts one frame into a cutscene, as the game draws its bands after the scene.
+- A change takes effect at the next camera change (a new scene, or the camera cutting to a new view).
+- Targets are rendered at full resolution across as well as down, so the wider picture is as sharp as the 4:3 one.
+
+### Upscaled UI
+The menus, HUD, loading screens, briefings and the menu font can be upscaled 4x for sharp text and art at high resolutions. **GRAPHICS > BUILD UPSCALED UI** asks, closes the game, builds them on your own PC from your own copy of the game, and starts the game again; **GRAPHICS > UPSCALED UI** turns them on or off at any time (NOT BUILT until they are built). Nothing of the game's is shared or downloaded. From the Links 2004 port.
+- The art goes through [HDcube4Digital](https://github.com/Venomalia/HDcube) by Venomalia, a model made for compressed game textures, run by [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN). Both are downloaded the first time you build, after asking (about 110 MB, into `tools\realesrgan`).
+- **GRAPHICS > UI FONT** picks how the menu font is drawn, at any time once built: **TYPEFACE** (default) draws its letters again from IPAMincho (in the `fonts` folder), the free Mincho made to the metrics of MS Mincho, whose letters the game's are, at the original's size, weight and places; **ORIGINAL** keeps the game's own letters, their edges enlarged smoothly and drawn sharp again.
+- The results go to `textures\generated\ui` beside the exe; the stage title cards are put together by the game as it runs and stay as they were.
+- Building needs a GPU with Vulkan support.
+
+### Anti-Aliasing
+The console drew without any. **GRAPHICS > ANTI-ALIASING** smooths edges over the finished frame, at its rendered size before it is scaled to the window, as in the Links 2004 port: **FXAA** (fast, a little soft) or **SMAA** (sharper, a little slower). **GRAPHICS > MSAA** (2x, 4x, 8x) draws the screen's 3D and HUD with several samples a pixel: true geometry anti-aliasing for the edges of the level, the characters and the enemies. MSAA and FXAA or SMAA can be used together. With MSAA, edges cut out of a texture (leaves, grates) stay as they are; FXAA or SMAA smooths those. MSAA takes effect from the next frame and costs more the higher it goes, at high render scales most of all.
+
+### Shader Cache
+Shaders are compiled once and kept in `shader_cache` beside the exe, so a scene only stutters the first time it is ever seen, not every time the game starts. The port also keeps `shaders.list` beside the exe, a list of how each shader the game has needed is made (recipes, none of the game's code). On start, the shaders your cache lacks are compiled in the background while the game boots. A release built with `release.bat` includes the list, so a new install compiles them before they are first needed. From the Links 2004 port.
+
+### Debug Mode
+For reporting a visual glitch: start the game with `run_debug.bat` (in the repository, or beside the exe in a release) instead of the exe. The top right shows **DEBUG MODE  F3: CAPTURE  F4: MARK** and a clock, the time since the game started (12:34.5 is 12 minutes 34.5 seconds). It is the log's own clock: each line of `logs\gunvalkyrie.log` starts with the same time in seconds.
+
+- **F3** captures the next frame into `capture\HHMMSS` beside the exe: every draw and its state (`frame.txt`), the shaders made for them, each render target as the frame moves between them and the textures used, as images. **CAPTURED AT 12:34.5** confirms it, and the log gets a line with that time.
+- **F4** marks a moment without capturing, for a bug that is not a single frame (a sound, a stutter, a wrong path): **MARK 1 AT 12:34.5**, and a numbered line in the log with that time.
+
+Zip the capture folder with `logs\gunvalkyrie.log` to report a glitch, with the times you noted.
+
+Debug mode also keeps the log's information and warning lines, and turns on the Direct3D 12 debug layer, which explains a failed pipeline in the log (it needs the Windows optional feature **Graphics Tools**; without it the game runs as usual). The game runs a little slower in debug mode.
+
+## Settings
+Settings are kept in `settings.toml` beside the exe and can be edited while the game is closed. Beside the runtime's own (`display_mode`, `width`, `height`, `render_percent`, `fps_cap`, `vsync`, `anisotropic_filtering`, ...):
+
+| Setting | Values |
+|---|---|
+| `aspect_ratio` | `"auto"` (widescreen on a 16:9 or wider display), `"4:3"`, `"16:9"` (widescreen on any display) |
+| `ultrawide` | `true` fills a display wider than 16:9 (default), `false` keeps 16:9 between black bars |
+| `hud_wide` | `true` puts the HUD's sides at the screen's sides (default), `false` keeps it 4:3 in the middle |
+| `cutscene_zoom` | `"fill"` (default) zooms the letterboxed cutscenes to fill the display, `"fit"` to the console's width between thin bands, `"off"` as drawn |
+| `fps_counter` | `true` or `false` |
+| `skip_logos` | `true` skips the SEGA, Smilebit and CRI logos at start, `false` plays them (default) |
+| `generated_textures` | `true` uses the upscaled UI once built (default), `false` the game's own |
+| `ui_typeface` | `true` the upscaled menu font's letters from its typeface (default), `false` its own |
+| `anti_aliasing` | `"off"` (default), `"fxaa"` or `"smaa"`, over the finished frame |
+| `msaa` | samples per pixel the screen is drawn with: `1` (off, default), `2`, `4` or `8` |
+| `frame_interpolation` | `true` draws frames between the game's 60 a second up to `fps_cap` (default), `false` the game's own only |
+| `modern_controls` | `true` keeps the view and sight where the right stick leaves them, `false` as the console (default) |
+| `left_stick_strafe` | with modern controls, `true` the left stick strafes and the right stick turns (default), `false` the left stick turns as the console |
+| `look_sensitivity` | how fast modern controls move the view, percent, 25 to 300 (default 100) |
+| `invert_right_stick_y` | `true` swaps the right stick's up and down on every controller, `false` as the console (default) |
+
+## Building
+### 1. Add the Required Game Files
+Place your extracted game files in the `assets` folder: `default.xbe` with the `data` and `Media` folders beside it.
+
+### 2. Install Dependencies
+Install [Visual Studio 2022](https://visualstudio.microsoft.com/downloads/) with **Desktop development with C++**, **C++ Clang tools for Windows** and **C++ CMake tools for Windows** (`build.bat` offers to add the last two).
+
+### 3. Build the Project
+Run `build.bat`. The first build recompiles the whole game and takes a while. The exe is written to `out\build\release\Gunvalkyrie.exe`, and its log to `out\build\release\logs`.
+
+## Repository Layout
+- `config/game.toml`: the recompiler's config, with the XDK function and data addresses in the game's executable.
+- `src/common/game_info.cpp`: the game's description for the runtime.
+- `src/common/quick_menu.cpp`, `quick_settings.cpp`, `ui_font.cpp`: the quick menu and its pages, adapted from the Links 2004 port's.
+- `src/game/options_menu.cpp`: OPTIONS > PC GRAPHICS; `src/game/pause.cpp`: the game held still while the quick menu is open.
+- `src/common/ui_upscale.cpp`, `ui_textures.cpp`, `menu_typeface.cpp`, `zip_read.cpp`: the UI upscaler, from the Links 2004 port's, the reader of the game's 2D textures and the menu font drawn from its typeface.
+- `fonts`: the quick menu's fonts and the menu font's typeface: Okolaks (OFL 1.1) and IPAMincho (IPA Font License v1.0).
+- `src/game/hooks.cpp`: hooks that replace or patch the game's functions.
+- `src/game/widescreen.cpp`: the widescreen projection and culling hooks.
+- `sdk`: TGP482's Xbox XBE Recomp (upstream of 8 November 2026), plus `sdk/xdk/4134`, the XDK 4134 layout and signatures made for this game, and the runtime changes listed in [PORTING.md](PORTING.md).
+
+## Credits
+- [TGP482](https://github.com/TGP482) for [Xbox XBE Recomp](https://github.com/TGP482/XboxXBE-Recomp), the recompiler and runtime this port is built on.
+- [XbSymbolDatabase](https://github.com/Cxbx-Reloaded/XbSymbolDatabase) (Cxbx-Reloaded) and [Cxbx-Reloaded](https://github.com/Cxbx-Reloaded/Cxbx-Reloaded), used as references to find the XDK 4134 functions and render state numbering. None of their code is part of this project.
+- [XenonRecomp](https://github.com/hedge-dev/XenonRecomp) for the overridable function layout and instruction hooks.
+- [SMAA](https://github.com/iryoku/smaa) (Jorge Jimenez et al.), its shader and lookup textures in `sdk/runtime/gpu/smaa` (MIT, see `sdk/THIRD_PARTY.txt`); FXAA is a version of Timothy Lottes' FXAA 3.11, from the Links 2004 port.
+- [Okolaks](http://www.glukfonts.pl/font.php?font=Okolaks) (Grzegorz Luk): the quick menu's labels, unmodified, in `fonts` under the SIL Open Font License 1.1.
+- [IPA Font](https://moji.or.jp/ipafont/) (Information-technology Promotion Agency, Japan): IPAMincho, unmodified, in `fonts` under the IPA Font License Agreement v1.0.
+- [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) (Xintao Wang) and [HDcube](https://github.com/Venomalia/HDcube) (Venomalia), downloaded by the UI upscaler on the player's PC; neither is part of this project.
+- [Zydis](https://github.com/zyantific/zydis), [toml++](https://github.com/marzer/tomlplusplus), [Dear ImGui](https://github.com/ocornut/imgui) and [SDL](https://github.com/libsdl-org/SDL).
+
+## License
+This project is under the MIT license (see `LICENSE`). The `sdk` folder is TGP482's Xbox XBE Recomp, also under the MIT license (see `sdk/LICENSE`). Gunvalkyrie is a trademark of SEGA. This project is not affiliated with or endorsed by SEGA.

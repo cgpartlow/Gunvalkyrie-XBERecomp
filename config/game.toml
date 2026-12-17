@@ -1,0 +1,567 @@
+# Recompiler input for GunValkyrie (default.xbe, title 5345000B, XDK 4134).
+# Written by xbe_symbols with the 4831 signatures, then completed from XbSymbolDatabase (Cxbx-Reloaded, used only
+# as a lookup) and by hand. Every XbSymbolDatabase address the 4831 signatures also found agreed. Names left at 0
+# are not in this image (no XNet, no Bink, no DirectSound streams) or are still to be found.
+
+[xbe]
+path = "assets/default.xbe"
+title = 0x5345000B
+entry = 0x13BF0A
+xdk = 4134
+out = "generated/game"
+partitions = 32
+code_sections = [".text", "D3DX", "DSOUND", "MMATRIX", "D3D", "XGRPH", "XPP"]
+library = "Gunvalkyrie.dll"  # <exe>.dll, which the executable delay loads
+# library tables after the code, which decode as aaa/daa/bound/outsd: DSOUND after CMcpx code ending 0x198123 (the
+# HRTF tables at 0x19813C), D3D from the switch table 0x1A8394 (jumped through at 0x1A7F17) after the code ending
+# 0x1A838E, XGRPH after the code ending 0x1AD3D2
+data_ranges = [[0x00198128, 0x00199AC4], [0x001A8394, 0x001A95AC], [0x001AD3D8, 0x001AD41C]]
+
+# extra entry points
+[functions]
+
+# functions the host replaces or calls by name, 0 where the image has none
+[symbols]
+_CIacos                                              = 0x1750F0
+_CIasin                                              = 0
+accept                                               = 0
+bind                                                 = 0
+BinkDoFrame                                          = 0
+BinkGetSummary                                       = 0
+BinkNextFrame                                        = 0
+BinkWait                                             = 0
+CDevice_KickOff                                      = 0x19DD00  # XbSymbolDatabase 4134
+CDirectSoundStream_AddRef                            = 0
+CDirectSoundStream_Discontinuity                     = 0
+CDirectSoundStream_Flush                             = 0
+CDirectSoundStream_FlushEx                           = 0
+CDirectSoundStream_GetInfo                           = 0
+CDirectSoundStream_GetStatus                         = 0
+CDirectSoundStream_Pause                             = 0
+CDirectSoundStream_Process                           = 0
+CDirectSoundStream_Release                           = 0
+CDirectSoundStream_SetFilter                         = 0
+CDirectSoundStream_SetFormat                         = 0
+CDirectSoundStream_SetFrequency                      = 0
+CDirectSoundStream_SetHeadroom                       = 0
+CDirectSoundStream_SetI3DL2Source                    = 0
+CDirectSoundStream_SetMaxDistance                    = 0
+CDirectSoundStream_SetMinDistance                    = 0
+CDirectSoundStream_SetMixBins                        = 0
+CDirectSoundStream_SetMixBinVolumes                  = 0
+CDirectSoundStream_SetPosition                       = 0
+CDirectSoundStream_SetVelocity                       = 0
+CDirectSoundStream_SetVolume                         = 0
+closesocket                                          = 0
+connect                                              = 0
+crt_acos                                             = 0x17510D
+crt_asin                                             = 0
+crt_atan                                             = 0
+crt_cos                                              = 0
+crt_log                                              = 0
+crt_log10                                            = 0
+crt_pow                                              = 0
+crt_sin                                              = 0
+crt_sqrt                                             = 0
+crt_tan                                              = 0
+D3D_BlockOnNonSurfaceResource                        = 0x19E210  # by hand: called by the vertex buffer Lock at 0x1A0B29; waits on BlockOnTime, which the host does not keep (the hub's sprites refill one buffer per draw)
+D3D_BlockOnResource                                  = 0x19E190  # XbSymbolDatabase 4134
+D3D_BlockOnTime                                      = 0x19DEA0  # XbSymbolDatabase 4134
+D3D_InitDefaultState                                 = 0x1A1FD0  # by hand: called by the device init; sets the transforms, render states 57..145 from the table 0x1A8A48 (D3DRS_ZENABLE 124 from the auto depth buffer at device +0x2088) and the texture stage states
+D3D_InternalAddRef                                   = 0x1A0610
+D3D_InternalRelease                                  = 0x1A0710
+D3D_KickOffAndWaitForIdle                            = 0x19E170  # XbSymbolDatabase 4134
+D3D_MakeRequestedSpace                               = 0x19DF90
+D3D_SetFence                                         = 0x19DDF0  # also XbSymbolDatabase 4134
+D3DDevice_Begin                                      = 0x19F7C0  # XbSymbolDatabase 4134
+D3DDevice_BeginPush                                  = 0
+D3DDevice_BlockOnFence                               = 0
+D3DDevice_BlockUntilVerticalBlank                    = 0x19B1D0  # XbSymbolDatabase 4134
+D3DDevice_Clear                                      = 0x19E250  # XbSymbolDatabase 4134
+D3DDevice_CopyRects                                  = 0x19BB40  # XbSymbolDatabase 4134
+D3DDevice_CreatePixelShader                          = 0x1A0EA0  # also XbSymbolDatabase 4134
+D3DDevice_CreateVertexShader                         = 0x19FD40  # also XbSymbolDatabase 4134
+D3DDevice_DeletePixelShader                          = 0x1A0EF0  # also XbSymbolDatabase 4134
+D3DDevice_DeleteVertexShader                         = 0x1A0130  # also XbSymbolDatabase 4134
+D3DDevice_DrawIndexedVertices                        = 0x19F4C0  # also XbSymbolDatabase 4134
+D3DDevice_DrawVertices                               = 0x19F420  # also XbSymbolDatabase 4134
+D3DDevice_DrawVerticesUP                             = 0x19F180  # XbSymbolDatabase 4134
+D3DDevice_EnableOverlay                              = 0
+D3DDevice_End                                        = 0x19F800  # also XbSymbolDatabase 4134
+D3DDevice_EndPush                                    = 0x19DCF0  # XbSymbolDatabase 4134
+D3DDevice_FlushVertexCache                           = 0
+D3DDevice_GetBackBuffer2                             = 0
+D3DDevice_GetDepthStencilSurface2                    = 0
+D3DDevice_GetRasterStatus                            = 0
+D3DDevice_GetRenderTarget2                           = 0
+D3DDevice_GetTile                                    = 0x19B200  # XbSymbolDatabase 4134
+D3DDevice_GetVertexShaderFunction                    = 0
+D3DDevice_InsertFence                                = 0
+D3DDevice_IsFencePending                             = 0
+D3DDevice_LightEnable                                = 0x19C160  # XbSymbolDatabase 4134
+D3DDevice_LoadVertexShader                           = 0x19FF10  # XbSymbolDatabase 4134
+D3DDevice_LoadVertexShaderProgram                    = 0
+D3DDevice_MakeSpace                                  = 0x19E110  # XbSymbolDatabase 4134
+D3DDevice_PersistDisplay                             = 0
+D3DDevice_Release                                    = 0x19B170  # XbSymbolDatabase 4134
+D3DDevice_Reset                                      = 0x19B3C0  # XbSymbolDatabase 4134
+D3DDevice_RunPushBuffer                              = 0
+D3DDevice_SelectVertexShader                         = 0x19FF70  # also XbSymbolDatabase 4134
+D3DDevice_SetFlickerFilter                           = 0x19B230  # XbSymbolDatabase 4134
+D3DDevice_SetGammaRamp                               = 0x19AEE0  # XbSymbolDatabase 4134
+D3DDevice_SetIndices                                 = 0x19C410  # also XbSymbolDatabase 4134
+D3DDevice_SetLight                                   = 0x19BF80  # XbSymbolDatabase 4134
+D3DDevice_SetMaterial                                = 0x19B120  # XbSymbolDatabase 4134
+D3DDevice_SetPalette                                 = 0
+D3DDevice_SetPixelShader                             = 0x1A0F10  # also XbSymbolDatabase 4134
+D3DDevice_SetPixelShaderConstant                     = 0x1A10E0  # XbSymbolDatabase 4134
+D3DDevice_SetRenderState_BackFillMode                = 0x19CE60  # also XbSymbolDatabase 4134
+D3DDevice_SetRenderState_CullMode                    = 0x19CAF0  # also XbSymbolDatabase 4134
+D3DDevice_SetRenderState_DoNotCullUncompressed       = 0x19D8D0  # XbSymbolDatabase 4134
+D3DDevice_SetRenderState_Dxt1NoiseEnable             = 0x19CCB0  # XbSymbolDatabase 4134
+D3DDevice_SetRenderState_EdgeAntiAlias               = 0x19CA20  # also XbSymbolDatabase 4134
+D3DDevice_SetRenderState_FillMode                    = 0x19CE10  # also XbSymbolDatabase 4134
+D3DDevice_SetRenderState_FogColor                    = 0x19CAA0  # also XbSymbolDatabase 4134
+D3DDevice_SetRenderState_FrontFace                   = 0x19CB60  # also XbSymbolDatabase 4134
+D3DDevice_SetRenderState_LineWidth                   = 0x19CC40  # also XbSymbolDatabase 4134
+D3DDevice_SetRenderState_LogicOp                     = 0x19CDB0  # also XbSymbolDatabase 4134
+D3DDevice_SetRenderState_MultiSampleAntiAlias        = 0x19D8F0  # XbSymbolDatabase 4134
+D3DDevice_SetRenderState_MultiSampleMask             = 0x19D950  # XbSymbolDatabase 4134
+D3DDevice_SetRenderState_MultiSampleMode             = 0x19C7C0  # XbSymbolDatabase 4134
+D3DDevice_SetRenderState_MultiSampleRenderTargetMode = 0x19C7F0  # XbSymbolDatabase 4134
+D3DDevice_SetRenderState_NormalizeNormals            = 0x19CBA0  # also XbSymbolDatabase 4134
+D3DDevice_SetRenderState_OcclusionCullEnable         = 0x19D7B0  # XbSymbolDatabase 4134
+D3DDevice_SetRenderState_PSTextureModes              = 0x19C820  # also XbSymbolDatabase 4134
+D3DDevice_SetRenderState_RopZCmpAlwaysRead           = 0x19D890  # XbSymbolDatabase 4134
+D3DDevice_SetRenderState_RopZRead                    = 0x19D8B0  # XbSymbolDatabase 4134
+D3DDevice_SetRenderState_SampleAlpha                 = 0
+D3DDevice_SetRenderState_ShadowFunc                  = 0x19CA60  # also XbSymbolDatabase 4134
+D3DDevice_SetRenderState_Simple                      = 0x19C850  # also XbSymbolDatabase 4134
+D3DDevice_SetRenderState_StencilCullEnable           = 0x19D820  # XbSymbolDatabase 4134
+D3DDevice_SetRenderState_StencilEnable               = 0x19D680  # also XbSymbolDatabase 4134
+D3DDevice_SetRenderState_StencilFail                 = 0x19D710  # also XbSymbolDatabase 4134
+D3DDevice_SetRenderState_TextureFactor               = 0x19CBE0  # also XbSymbolDatabase 4134
+D3DDevice_SetRenderState_TwoSidedLighting            = 0x19CEC0  # also XbSymbolDatabase 4134
+D3DDevice_SetRenderState_VertexBlend                 = 0x19CF30  # also XbSymbolDatabase 4134
+D3DDevice_SetRenderState_YuvEnable                   = 0x19D780  # XbSymbolDatabase 4134
+D3DDevice_SetRenderState_ZEnable                     = 0x19D5E0  # XbSymbolDatabase 4134
+D3DDevice_SetRenderStateNotInline                    = 0x19C880  # XbSymbolDatabase 4134
+D3DDevice_SetRenderTarget                            = 0x19B470  # XbSymbolDatabase 4134
+D3DDevice_SetRenderTargetFast                        = 0
+D3DDevice_SetScissors                                = 0x19C5A0  # XbSymbolDatabase 4134
+D3DDevice_SetScreenSpaceOffset                       = 0x19C740  # XbSymbolDatabase 4134
+D3DDevice_SetShaderConstantMode                      = 0x19FFF0  # also XbSymbolDatabase 4134
+D3DDevice_SetSoftDisplayFilter                       = 0x19B280  # XbSymbolDatabase 4134
+D3DDevice_SetStreamSource                            = 0x19FE80  # also XbSymbolDatabase 4134
+D3DDevice_SetTexture                                 = 0x19C290  # XbSymbolDatabase 4134
+D3DDevice_SetTextureStageStateNotInline              = 0x19D190  # XbSymbolDatabase 4134
+D3DDevice_SetTextureState_BorderColor                = 0x19D110  # also XbSymbolDatabase 4134
+D3DDevice_SetTextureState_BumpEnv                    = 0x19D0A0  # also XbSymbolDatabase 4134
+D3DDevice_SetTextureState_ColorKeyColor              = 0x19D150  # also XbSymbolDatabase 4134
+D3DDevice_SetTextureState_TexCoordIndex              = 0x19CF80  # XbSymbolDatabase 4134
+D3DDevice_SetTile                                    = 0x19C4E0  # XbSymbolDatabase 4134
+D3DDevice_SetTransform                               = 0x19AFE0  # XbSymbolDatabase 4134
+D3DDevice_SetVertexShader                            = 0x1A0240  # also XbSymbolDatabase 4134
+D3DDevice_SetVertexShaderConstant1                   = 0
+D3DDevice_SetVertexShaderConstant1Fast               = 0
+D3DDevice_SetVertexShaderConstant4                   = 0
+D3DDevice_SetVertexShaderConstantNotInlineFast       = 0
+D3DDevice_SetViewport                                = 0x19BE20  # XbSymbolDatabase 4134
+D3DDevice_Swap                                       = 0x19F030  # XbSymbolDatabase 4134
+D3DDevice_SwitchTexture                              = 0
+D3DResource_BlockUntilNotBusy                        = 0
+D3DResource_IsBusy                                   = 0
+Direct3D_CreateDevice                                = 0x1A1390  # XbSymbolDatabase 4134
+DirectSoundCreate                                    = 0x191D57  # also XbSymbolDatabase 4134
+DirectSoundCreateBuffer                              = 0
+DirectSoundCreateStream                              = 0
+DirectSoundDoWork                                    = 0x190BF8  # also XbSymbolDatabase 4134
+DirectSoundUseFullHRTF                               = 0x1901F6  # XbSymbolDatabase 4134
+DirectSoundUseLightHRTF                              = 0
+getsockname                                          = 0
+getsockopt                                           = 0
+IDirectSound_CommitDeferredSettings                  = 0x1911C4  # also XbSymbolDatabase 4134
+IDirectSound_CommitEffectData                        = 0
+IDirectSound_CreateSoundBuffer                       = 0x191B9D  # also XbSymbolDatabase 4134
+IDirectSound_DownloadEffectsImage                    = 0x190A99  # also XbSymbolDatabase 4134
+IDirectSound_EnableHeadphones                        = 0
+IDirectSound_GetEffectData                           = 0
+IDirectSound_GetOutputLevels                         = 0
+IDirectSound_GetSpeakerConfig                        = 0
+IDirectSound_Release                                 = 0x1901C5  # also XbSymbolDatabase 4134
+IDirectSound_SetDistanceFactor                       = 0
+IDirectSound_SetDopplerFactor                        = 0
+IDirectSound_SetEffectData                           = 0
+IDirectSound_SetI3DL2Listener                        = 0x191919  # XbSymbolDatabase 4134
+IDirectSound_SetMixBinHeadroom                       = 0
+IDirectSound_SetOrientation                          = 0x191865  # XbSymbolDatabase 4134
+IDirectSound_SetPosition                             = 0x1918AF  # XbSymbolDatabase 4134
+IDirectSound_SetRolloffFactor                        = 0
+IDirectSound_SetVelocity                             = 0x1918E4  # XbSymbolDatabase 4134
+IDirectSound_SynchPlayback                           = 0
+IDirectSoundBuffer_GetCurrentPosition                = 0x190B8C  # also XbSymbolDatabase 4134
+IDirectSoundBuffer_GetStatus                         = 0x190B70  # XbSymbolDatabase 4134
+IDirectSoundBuffer_Lock                              = 0x190BC8  # XbSymbolDatabase 4134
+IDirectSoundBuffer_Pause                             = 0
+IDirectSoundBuffer_Play                              = 0x190B14  # also XbSymbolDatabase 4134
+IDirectSoundBuffer_Release                           = 0x1901E0  # also XbSymbolDatabase 4134
+IDirectSoundBuffer_SetAllParameters                  = 0
+IDirectSoundBuffer_SetBufferData                     = 0x191939  # also XbSymbolDatabase 4134
+IDirectSoundBuffer_SetCurrentPosition                = 0x190BAC  # XbSymbolDatabase 4134
+IDirectSoundBuffer_SetEG                             = 0
+IDirectSoundBuffer_SetFilter                         = 0
+IDirectSoundBuffer_SetFormat                         = 0
+IDirectSoundBuffer_SetFrequency                      = 0x1911DC  # also XbSymbolDatabase 4134
+IDirectSoundBuffer_SetHeadroom                       = 0x190ADC  # also XbSymbolDatabase 4134
+IDirectSoundBuffer_SetI3DL2Source                    = 0x191286  # also XbSymbolDatabase 4134
+IDirectSoundBuffer_SetLoopRegion                     = 0x190B50  # also XbSymbolDatabase 4134
+IDirectSoundBuffer_SetMaxDistance                    = 0
+IDirectSoundBuffer_SetMinDistance                    = 0
+IDirectSoundBuffer_SetMixBins                        = 0
+IDirectSoundBuffer_SetMixBinVolumes                  = 0x190AF8  # by hand: XbSymbolDatabase IDirectSoundBuffer_SetMixBinVolumes_8; (this, DSMIXBINS*), ret 8 as the host version
+IDirectSoundBuffer_SetOutputBuffer                   = 0
+IDirectSoundBuffer_SetPlayRegion                     = 0
+IDirectSoundBuffer_SetPosition                       = 0x1911F8  # XbSymbolDatabase 4134
+IDirectSoundBuffer_SetRolloffCurve                   = 0
+IDirectSoundBuffer_SetRolloffFactor                  = 0x191262  # XbSymbolDatabase 4134; (this, factor, apply), ret 0xC; host version in sdk/runtime/xdk/dsound.cpp
+IDirectSoundBuffer_SetVelocity                       = 0x19122D  # XbSymbolDatabase 4134
+IDirectSoundBuffer_SetVolume                         = 0x190AC0  # also XbSymbolDatabase 4134
+IDirectSoundBuffer_Stop                              = 0x190B38  # also XbSymbolDatabase 4134
+IDirectSoundBuffer_StopEx                            = 0
+IDirectSoundBuffer_Unlock                            = 0x1901DB  # XbSymbolDatabase 4134
+IDirectSoundStream_SetEG                             = 0
+ioctlsocket                                          = 0
+listen                                               = 0
+Lock2DSurface                                        = 0x1A3510  # XbSymbolDatabase 4134
+recv                                                 = 0
+recvfrom                                             = 0
+select                                               = 0
+send                                                 = 0
+sendto                                               = 0
+setsockopt                                           = 0
+shutdown                                             = 0
+socket                                               = 0
+WSACancelOverlappedIO                                = 0
+WSAGetLastError                                      = 0
+WSAGetOverlappedResult                               = 0
+WSARecv                                              = 0
+WSARecvFrom                                          = 0
+WSASend                                              = 0
+WSASendTo                                            = 0
+WSAStartup                                           = 0
+XAudioDownloadEffectsImage                           = 0
+XInitDevices                                         = 0x1AD82C  # XbSymbolDatabase 4134
+XInputClose                                          = 0x1B4854  # XbSymbolDatabase 4134
+XInputGetCapabilities                                = 0x1B4860  # also XbSymbolDatabase 4134
+XInputGetState                                       = 0x1B4A52  # also XbSymbolDatabase 4134
+XInputPoll                                           = 0x1B4AFB  # XbSymbolDatabase 4134; the pad library (0x169F02) polls before each read, the host version is in sdk/runtime/xdk/xapi.cpp
+XInputOpen                                           = 0x1B47DF  # XbSymbolDatabase 4134
+XInputSetState                                       = 0x1B4AC3  # also XbSymbolDatabase 4134
+XLaunchNewImageA                                     = 0x13ADEC  # also XbSymbolDatabase 4134
+XMountUtilityDrive                                   = 0x13B702  # also XbSymbolDatabase 4134
+XNetCreateKey                                        = 0
+XNetDnsLookup                                        = 0
+XNetDnsRelease                                       = 0
+XNetGetEthernetLinkStatus                            = 0
+XNetGetTitleXnAddr                                   = 0
+XNetInAddrToXnAddr                                   = 0
+XNetRandom                                           = 0
+XNetRegisterKey                                      = 0
+XNetStartup                                          = 0
+XNetUnregisterKey                                    = 0
+XNetXnAddrToInAddr                                   = 0
+XOnlineCleanup                                       = 0
+XOnlineStartup                                       = 0
+
+[data]
+D3D_DeferredTextureState    = 0x1A95E0  # XbSymbolDatabase D3D_g_DeferredTextureState; D3DDevice_SetTextureStageStateNotInline 0x19D1BC stores [stage * 32 + type] there
+D3D_Device                  = 0x1A9C10  # Direct3D_CreateDevice 0x1A13CB
+D3D_DirtyFlags              = 0x1A95D8  # by hand: D3DDevice_SetTexture 0x19C315 ors 0x4800 into it
+D3D_FvfShader               = 0x1A9AE8  # by hand: the device init 0x1A2AF2 stores it at device +0x380, D3DDevice_SetVertexShader 0x1A026A loads it
+D3D_IndexData               = 0x1A95D4  # D3DDevice_SetIndices 0x19C429
+D3D_pDevice                 = 0x1AC6F0  # XbSymbolDatabase D3D_g_pDevice; Direct3D_CreateDevice 0x1A13D0 stores the device 0x1A9C10 there
+D3D_RenderState             = 0x1A97E0  # XbSymbolDatabase D3D_g_RenderState; 4134 numbering, see sdk/xdk/4134/layout.toml
+D3D_SimpleRenderStateEncode = 0x1B52C8  # by hand: D3DDevice_SetRenderStateNotInline 0x19C88A reads [state * 4 + 0x1B52C8] for states below 0x52
+D3D_Streams                 = 0x1A9A28  # also XbSymbolDatabase D3D_g_Stream
+DSound_StreamVtable         = 0
+DSound_StreamVtable2        = 0
+XPP_GamepadType             = 0x1AD440  # XbSymbolDatabase g_DeviceType_Gamepad
+XPP_MemoryUnitType          = 0x1AD4B0  # XbSymbolDatabase g_DeviceType_MU
+
+# argument locations in API order for functions a link time code generated library compiled with another
+# convention: a register (eax ebx ecx edx esi edi ebp) or "stack" for the next stack slot, which the callee pops
+[abi]
+
+# widescreen (src/game/widescreen.cpp): the projection SetTransform gets widened across on a wider display, and the
+# view frustum's side planes with it while a frame is drawn
+[[hook]]
+at = 0x00154854
+call = "WideProjection"
+
+[[hook]]
+at = 0x00154859
+call = "WideProjectionDone"
+
+[[hook]]
+at = 0x00154914
+call = "WideFrustum"
+
+[[hook]]
+at = 0x00155623
+call = "WideFrustumSet"
+
+# the main loop's frame (BeginFrame 0x63780 to Present 0x63770): the frustum is widened only while the frame is drawn,
+# the game's update keeps the console's
+[[hook]]
+at = 0x000621C5
+call = "WideDrawBegin"
+
+[[hook]]
+at = 0x000621DD
+call = "WideDrawEnd"
+
+
+# the HUD on a wide display (src/game/hud.cpp): the task being updated (0x1298A to 0x1298D) and each of the HUD's
+# parts drawn by 0x3E710 (from its call to its return) are kept, and each sprite the 2D sprite layer records (0xC3BA0
+# fills a record, its corners at +0x20) is moved to its part's or task's side
+
+[[hook]]
+at = 0x0003E77D
+call = "HudPart0"
+
+[[hook]]
+at = 0x0003E780
+call = "HudPartEnd"
+
+[[hook]]
+at = 0x0003EAF2
+call = "HudPart1"
+
+[[hook]]
+at = 0x0003EAF7
+call = "HudPartEnd"
+
+[[hook]]
+at = 0x0003EAFC
+call = "HudPart2"
+
+[[hook]]
+at = 0x0003EB01
+call = "HudPartEnd"
+
+[[hook]]
+at = 0x0003EB0D
+call = "HudPart3"
+
+[[hook]]
+at = 0x0003EB12
+call = "HudPartEnd"
+
+[[hook]]
+at = 0x0003EB2E
+call = "HudPart4"
+
+[[hook]]
+at = 0x0003EB33
+call = "HudPartEnd"
+
+[[hook]]
+at = 0x0003EB40
+call = "HudPart5"
+
+[[hook]]
+at = 0x0003EB45
+call = "HudPartEnd"
+
+[[hook]]
+at = 0x0003EB52
+call = "HudPart6"
+
+[[hook]]
+at = 0x0003EB57
+call = "HudPartEnd"
+
+[[hook]]
+at = 0x0003EB64
+call = "HudPart7"
+
+[[hook]]
+at = 0x0003EB69
+call = "HudPartEnd"
+
+[[hook]]
+at = 0x0003EBBF
+call = "HudPart8"
+
+[[hook]]
+at = 0x0003EBC4
+call = "HudPartEnd"
+
+[[hook]]
+at = 0x0003EC4C
+call = "HudPart9"
+
+[[hook]]
+at = 0x0003EC51
+call = "HudPartEnd"
+
+[[hook]]
+at = 0x0003ECEE
+call = "HudPart10"
+
+[[hook]]
+at = 0x0003ECF3
+call = "HudPartEnd"
+
+[[hook]]
+at = 0x0003ED1A
+call = "HudPart11"
+
+[[hook]]
+at = 0x0003ED1F
+call = "HudPartEnd"
+
+[[hook]]
+at = 0x0003ED50
+call = "HudPart12"
+
+[[hook]]
+at = 0x0003ED55
+call = "HudPartEnd"
+
+[[hook]]
+at = 0x0003ED9A
+call = "HudPart13"
+
+[[hook]]
+at = 0x0003ED9F
+call = "HudPartEnd"
+
+[[hook]]
+at = 0x0003EDAC
+call = "HudPart14"
+
+[[hook]]
+at = 0x0003EDB1
+call = "HudPartEnd"
+
+[[hook]]
+at = 0x0003EDCE
+call = "HudPart15"
+
+[[hook]]
+at = 0x0003EDD3
+call = "HudPartEnd"
+
+[[hook]]
+at = 0x0003EDF0
+call = "HudPart16"
+
+[[hook]]
+at = 0x0003EDF5
+call = "HudPartEnd"
+
+[[hook]]
+at = 0x0003EE02
+call = "HudPart17"
+
+[[hook]]
+at = 0x0003EE07
+call = "HudPartEnd"
+
+[[hook]]
+at = 0x0003EE14
+call = "HudPart18"
+
+[[hook]]
+at = 0x0003EE19
+call = "HudPartEnd"
+
+[[hook]]
+at = 0x000C49C9
+call = "HudSpriteEsi"
+
+[[hook]]
+at = 0x000C4A5F
+call = "HudSpriteEdi"
+
+[[hook]]
+at = 0x000C4BB0
+call = "HudSpriteEsi"
+
+[[hook]]
+at = 0x000C4D48
+call = "HudSpriteEsi"
+
+[[hook]]
+at = 0x0001298A
+call = "HudTask"
+
+[[hook]]
+at = 0x0001298D
+call = "HudTaskEnd"
+
+[[hook]]
+at = 0x000621B0
+call = "HudFrame"
+
+# DEBUG > STAGE SELECT (src/game/levels.cpp): the hub's area select swapped for the stage chosen, at BeginFrame
+[[hook]]
+at = 0x00063780
+call = "LevelFrame"
+
+# MODERN CONTROLS (src/game/controls.cpp), the player state machine (0x58460): before the state's handlers, the
+# velocity noted and the walk's speed given back after smoothing
+[[hook]]
+at = 0x0005846E
+call = "StrafeBefore"
+
+# and after them: the walk's or back step's velocity put the left stick's way (LEFT STICK: STRAFE), the dashes ahead
+# and back along the view
+[[hook]]
+at = 0x0005849A
+call = "StrafeMove"
+
+# DISPLAY > SKIP LOGOS (src/game/logos.cpp): each boot logo task's frame count put past its end where it reads it
+[[hook]]
+at = 0x00045933
+call = "SkipLogoSega"
+
+[[hook]]
+at = 0x00045988
+call = "SkipLogoSmilebit"
+
+[[hook]]
+at = 0x00045A47
+call = "SkipLogoCri"
+
+# the quick menu holds the game still (src/game/pause.cpp): the main loop's update left out while it is open
+[[hook]]
+at = 0x000621BB
+call = "PauseStep"
+on_true = 0x000621C5
+
+# OPTIONS > PC GRAPHICS (src/game/options_menu.cpp): the row drawn in the options screen's gap after its picture
+[[hook]]
+at = 0x000BEC21
+call = "PcRowDraw"
+
+# its lit label in place of the selected row's highlight, which skips the game's
+[[hook]]
+at = 0x000BEE2E
+call = "PcRowHighlight"
+on_true = 0x000BEE50
+
+# the help panel's text while it is selected
+[[hook]]
+at = 0x000BED22
+call = "PcRowHelp"
+
+# the cursor's movement counted with the row, then back to the game's rows (6 for it); A or START opens the menu
+[[hook]]
+at = 0x000BFE05
+call = "PcRowNavBefore"
+
+[[hook]]
+at = 0x000BFE08
+call = "PcRowNavAfter"
