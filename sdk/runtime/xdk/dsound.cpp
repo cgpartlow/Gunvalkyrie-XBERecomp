@@ -216,6 +216,7 @@ enum MixBin : uint32_t {
     kCrosstalkBackRight,
     kFirstSend,  // effect sends from here up
 };
+constexpr uint32_t kI3dl2 = kFirstSend;  // DSMIXBIN_I3DL2: the I3DL2 reverb's input
 constexpr uint32_t kBins = dsp::kBins;
 constexpr uint32_t kInvalidCall = 0x88780032u;  // DSERR_INVALIDCALL
 constexpr uint32_t kMaxChannels = 8;
@@ -259,6 +260,12 @@ struct Voice {
     std::vector<float> curve;  // rolloff
     bool is3d = false;
     uint32_t mode = 0;  // DS3DMODE: 1 head relative, 2 disabled
+    // DSI3DL2BUFFER (SetI3DL2Source): mB on the direct path and on the reverb send, the send's rolloff, and the
+    // obstruction's and occlusion's low frequency loss (their HF level times LF ratio). The HF levels, filters on the
+    // console, are not played
+    int32_t direct_mb = 0, room_mb = 0;
+    float room_rolloff = 0;
+    float obstruction_mb = 0, occlusion_mb = 0;
     float p[3] = {}, min_dist = 1, max_dist = 1e9f;
     Gains gain = {};  // the last block's gains, the next block ramps from them
     bool has_gain = false;
@@ -408,13 +415,21 @@ uint32_t ChannelOfSlot(const Voice& v, uint32_t voice, uint32_t slot) {
     return voice * 2 + slot % voice_channels;
 }
 
+// A 3D voice made with no mix bins plays the four 3D (crosstalk) bins and the I3DL2 reverb's: the image turns the
+// crosstalk bins into speakers (GunValkyrie's through its crosstalk effect and mixers, the centre and sub as well),
+// and an I3DL2 source's room level (SetI3DL2Source) is its send to the reverb. Played on the front pair instead, the
+// title's 3D sounds had no reverb
+constexpr uint8_t k3dBins[5] = {kCrosstalkFrontLeft, kCrosstalkFrontRight, kCrosstalkBackLeft, kCrosstalkBackRight,
+                                kI3dl2};
+constexpr uint32_t k3dCount = 5;
+
 // each channel's level on each bin; the voice processor divides a bin by 2^headroom, which the image may undo
 Gains SlotGains(const Voice& v) {
     static const uint8_t kSpeakerBins[6] = {0, 1, 2, 3, 4, 5};  // no mix bins given: the speakers in order
     uint32_t channels = std::min<uint32_t>(v.channels, kMaxChannels);
     uint32_t voices = (channels - 1) / 2 + 1;
-    const uint8_t* bin = v.nbins ? v.bin : kSpeakerBins;
-    uint32_t n = v.nbins ? v.nbins : std::min<uint32_t>(voices * 2, 6);
+    const uint8_t* bin = v.nbins ? v.bin : v.is3d ? k3dBins : kSpeakerBins;
+    uint32_t n = v.nbins ? v.nbins : v.is3d ? k3dCount : std::min<uint32_t>(voices * 2, 6);
     uint32_t per = std::max<uint32_t>(n / voices, 1);
     bool image = dsp::Loaded();
     Gains g = {};
@@ -439,6 +454,8 @@ struct Place {
     float centre = 1;   // centre bin
     float azimuth = 0;  // degrees, plus to the right
     float elevation = 0;
+    float direct = 1;   // I3DL2 source: the direct path, every bin but the reverb send
+    float room = -1;    // ...the reverb send in place of the distance, -1 for the distance
 };
 
 float Dot(const float a[3], const float b[3]) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
@@ -518,6 +535,17 @@ float Attenuation(const Voice& v, float dist) {
     return from + (v.curve[i] - from) * (at - i);
 }
 
+// DSI3DL2BUFFER: lDirect, lDirectHF, lRoom, lRoomHF, flRoomRolloffFactor, then the obstruction and the occlusion,
+// each an HF level and an LF ratio
+void SetI3DL2(Voice& v, uint32_t src) {
+    if (!src) return;
+    v.direct_mb = int32_t(R32(src));
+    v.room_mb = int32_t(R32(src + 8));
+    v.room_rolloff = std::max(std::bit_cast<float>(R32(src + 0x10)), 0.0f);
+    v.obstruction_mb = float(int32_t(R32(src + 0x14))) * std::clamp(std::bit_cast<float>(R32(src + 0x18)), 0.0f, 1.0f);
+    v.occlusion_mb = float(int32_t(R32(src + 0x1C))) * std::clamp(std::bit_cast<float>(R32(src + 0x20)), 0.0f, 1.0f);
+}
+
 // DS3DVOICEDATA dwords: mB levels, pitch, I3DL2 levels and degrees
 constexpr uint32_t kDataDistance = 1;
 constexpr uint32_t kDataCone = 2;
@@ -569,15 +597,22 @@ Place Locate(const Voice& v) {
     }
     at.centre = at.front;
     if (v.nbins >= 5 && v.bin[4] == kCentre) ShareCentre(at);
+    // I3DL2: the room's send falls off with its own rolloff factor (0, the default, none), the min distance its start
+    float roll = dist > v.min_dist && v.room_rolloff > 0
+                     ? v.min_dist / (v.min_dist + v.room_rolloff * (std::min(dist, v.max_dist) - v.min_dist))
+                     : 1.0f;
+    at.direct = Db(int32_t(std::lround(float(v.direct_mb) + v.obstruction_mb + v.occlusion_mb)));
+    at.room = Db(int32_t(std::lround(float(v.room_mb) + v.occlusion_mb))) * roll;
     return at;
 }
 
 float BinScale(const Place& at, uint32_t b) {
     if (!at.on) return 1;
-    if (b == kCentre) return at.att * at.centre;
-    if (b == kCrosstalkFrontLeft || b == kCrosstalkFrontRight) return at.att * at.front;
-    if (b == kCrosstalkBackLeft || b == kCrosstalkBackRight) return at.att * at.back;
-    return at.att;
+    if (b == kI3dl2 && at.room >= 0) return at.room;
+    if (b == kCentre) return at.att * at.centre * at.direct;
+    if (b == kCrosstalkFrontLeft || b == kCrosstalkFrontRight) return at.att * at.front * at.direct;
+    if (b == kCrosstalkBackLeft || b == kCrosstalkBackRight) return at.att * at.back * at.direct;
+    return at.att * at.direct;
 }
 
 // a mono 3D voice's crosstalk bins play its ears: the left bins the left ear, the right bins the right one
@@ -846,10 +881,10 @@ void ReadVoiceData(Voice& v, uint32_t data) {
 void WriteVoiceProps(const Voice& v, uint32_t props) {
     constexpr uint32_t kPairs = 8;
     uint32_t voices = (std::min<uint32_t>(v.channels, kMaxChannels) - 1) / 2 + 1;
-    uint32_t n = v.nbins ? v.nbins : std::min<uint32_t>(voices * 2, 6);
+    uint32_t n = v.nbins ? v.nbins : v.is3d ? k3dCount : std::min<uint32_t>(voices * 2, 6);
     W32(props, n);
     for (uint32_t i = 0; i < kPairs; i++) {
-        uint32_t bin = v.nbins ? v.bin[i] : i;
+        uint32_t bin = v.nbins ? v.bin[i] : v.is3d && i < k3dCount ? k3dBins[i] : i;
         W32(props + 4 + i * 8, i < n ? bin : 0xFFFFFFFFu);
         W32(props + 8 + i * 8, i < n ? uint32_t(v.bin_mb[bin & 31]) : uint32_t(-10000));
     }
@@ -1318,7 +1353,11 @@ BUFFER(SetPosition, 5) {
     return 0;
 }
 BUFFER(SetVelocity, 5) { return 0; }
-BUFFER(SetI3DL2Source, 3) { return 0; }
+// (this, DSI3DL2BUFFER, apply)
+BUFFER(SetI3DL2Source, 3) {
+    SetI3DL2(v, a[1]);
+    return 0;
+}
 // (this, DS3DMODE, apply)
 BUFFER(SetMode, 3) {
     v.mode = a[1];
@@ -1553,4 +1592,7 @@ STREAM(SetPosition, 5) {
 STREAM(SetVelocity, 5) { return 0; }
 // (this, factor, apply): attenuation keeps the default factor of 1, like the listener's
 STREAM(SetRolloffFactor, 3) { return 0; }
-STREAM(SetI3DL2Source, 3) { return 0; }
+STREAM(SetI3DL2Source, 3) {
+    SetI3DL2(v, a[1]);
+    return 0;
+}

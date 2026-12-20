@@ -19,12 +19,17 @@ struct QuickRow {
     const char* confirm = nullptr;
     void (*run)() = nullptr;
 };
+// a page of settings, or the keyboard's and mouse's keys (pc_controls.h), or the controller's buttons
+enum class PageKind { Settings, Keys, Buttons };
 struct QuickPage {
     const char* title;
     std::vector<QuickRow> rows;
+    PageKind kind = PageKind::Settings;
 };
 const std::vector<QuickPage>& QuickPages();  // quick_settings.cpp
 
+// open, or about to be; or the question whether to leave the game, which Esc or B on the title's PRESS START asks
+// (src/game/title.cpp)
 bool QuickMenuOpen();
 // from the game's thread: opens the menu at the next frame (OPTIONS > PC GRAPHICS)
 void OpenQuickMenu();

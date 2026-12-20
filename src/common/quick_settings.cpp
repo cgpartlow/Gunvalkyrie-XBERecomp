@@ -8,6 +8,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -18,8 +19,10 @@
 #include "app/app.h"
 #include "core/log.h"
 #include "audio/audio.h"
+#include "common/pc_controls.h"
 #include "common/quick_menu.h"
 #include "common/ui_upscale.h"
+#include "gpu/backend.h"
 #include "imgui.h"
 
 namespace gv {
@@ -31,6 +34,7 @@ bool g_modern_controls = false; // settings file: modern_controls (src/game/cont
 uint32_t g_look_sensitivity = 100;  // settings file: look_sensitivity, percent (src/game/controls.cpp)
 bool g_ui_typeface = true;          // settings file: ui_typeface (ui_upscale.h)
 bool g_left_strafe = true;          // settings file: left_stick_strafe (src/game/controls.cpp)
+uint32_t g_hide_cursor = 0;         // settings file: hide_cursor, 0 auto hide, 1 always hidden, 2 always shown (game_info.cpp)
 
 // src/game/levels.cpp: the stages, and the one the hub's next area is swapped for (0 off). Not saved: each run starts
 // with it off
@@ -43,6 +47,9 @@ extern const int kStageCount;
 extern int g_debug_stage;
 
 extern bool g_skip_logos;  // src/game/logos.cpp: settings file skip_logos
+extern uint32_t g_mouse_sensitivity;    // src/game/controls.cpp: settings file mouse_sensitivity
+extern bool g_invert_mouse_y;           // src/game/controls.cpp: settings file invert_mouse_y
+extern std::atomic<bool> g_mouse_aim;   // src/game/controls.cpp
 
 namespace {
 
@@ -161,6 +168,17 @@ void StepVsync(int) { app::Get().vsync = !app::Get().vsync; }
 std::string FpsCounter() { return OnOff(g_fps_counter); }
 void StepFpsCounter(int) { g_fps_counter = !g_fps_counter; }
 
+// the mouse cursor over the game: hidden once the mouse is still, always hidden, or always shown; shown while the
+// quick menu is open either way (game_info.cpp UpdateCursor)
+std::string MouseCursor() {
+    switch (g_hide_cursor) {
+        case 1: return "HIDDEN";
+        case 2: return "SHOWN";
+        default: return "AUTO HIDE";
+    }
+}
+void StepMouseCursor(int dir) { g_hide_cursor = Cycle<uint32_t>({0, 1, 2}, g_hide_cursor, dir); }
+
 // ---- DEBUG ----
 
 std::string StageSelect() {
@@ -201,6 +219,23 @@ void StepLookSensitivity(int dir) {
     g_look_sensitivity = uint32_t(std::clamp(v - v % 25, 25, 300));
 }
 
+// the keyboard and mouse as controller 1 (pc_controls.h)
+std::string KeyboardMouse() { return OnOff(g_keyboard_mouse); }
+void StepKeyboardMouse(int) {
+    g_keyboard_mouse = !g_keyboard_mouse;
+    if (!g_keyboard_mouse) g_mouse_aim = false;
+}
+
+// how far the view turns for the mouse's movement: 0.005 degrees a count at 1, to 0.2 at 40; 10 (0.05) at first
+std::string MouseSensitivity() { return std::to_string(g_mouse_sensitivity); }
+void StepMouseSensitivity(int dir) {
+    g_mouse_sensitivity = uint32_t(std::clamp(int(g_mouse_sensitivity) + (dir > 0 ? 1 : -1), 1, 40));
+}
+
+// the mouse up looks up (OFF), or down
+std::string InvertMouseY() { return OnOff(g_invert_mouse_y); }
+void StepInvertMouseY(int) { g_invert_mouse_y = !g_invert_mouse_y; }
+
 // ---- GRAPHICS ----
 
 std::string RenderScale() { return std::to_string(app::Get().render_percent) + "%"; }
@@ -213,6 +248,10 @@ std::string TextureFilter() {
     return a ? std::to_string(a) + "x ANISOTROPIC" : "AS THE GAME ASKS";
 }
 void StepTextureFilter(int dir) { app::Get().aniso = Cycle<uint32_t>({0, 2, 4, 8, 16}, app::Get().aniso, dir); }
+
+// the HUD, menus and text as the game filters them (point, sharp texels) or bilinear (smooth, the original art kept)
+std::string UiFilter() { return app::Get().ui_bilinear ? "BILINEAR" : "ORIGINAL"; }
+void StepUiFilter(int) { app::Get().ui_bilinear = !app::Get().ui_bilinear; }
 
 // over the finished frame (gpu/aa.h), as the Links 2004 port's
 std::string AntiAliasing() {
@@ -285,10 +324,12 @@ const std::vector<QuickPage>& QuickPages() {
           {"FRAME INTERPOLATION", FrameInterpolation, StepFrameInterpolation},
           {"V-SYNC", Vsync, StepVsync},
           {"FPS COUNTER", FpsCounter, StepFpsCounter},
+          {"MOUSE CURSOR", MouseCursor, StepMouseCursor},
           {"SKIP LOGOS", SkipLogos, StepSkipLogos}}},
         {"GRAPHICS",
          {{"RENDER SCALE", RenderScale, StepRenderScale},
           {"TEXTURE FILTER", TextureFilter, StepTextureFilter},
+          {"UI FILTER", UiFilter, StepUiFilter},
           {"ANTI-ALIASING", AntiAliasing, StepAntiAliasing},
           {"MSAA", Msaa, StepMsaa},
           {"UPSCALED UI", UpscaledUi, StepUpscaledUi},
@@ -303,7 +344,12 @@ const std::vector<QuickPage>& QuickPages() {
          {{"MODERN CONTROLS", ModernControls, StepModernControls},
           {"LEFT STICK", LeftStick, StepLeftStick},
           {"LOOK SENSITIVITY", LookSensitivity, StepLookSensitivity},
-          {"INVERT RIGHT STICK Y", InvertRightY, StepInvertRightY}}},
+          {"INVERT RIGHT STICK Y", InvertRightY, StepInvertRightY},
+          {"KEYBOARD AND MOUSE", KeyboardMouse, StepKeyboardMouse},
+          {"MOUSE SENSITIVITY", MouseSensitivity, StepMouseSensitivity},
+          {"INVERT MOUSE Y", InvertMouseY, StepInvertMouseY}}},
+        {"KEYS", {}, PageKind::Keys},
+        {"BUTTONS", {}, PageKind::Buttons},
         {"DEBUG",
          {{"STAGE SELECT", StageSelect, StepStageSelect},
           {"TO PLAY IT", StageHow, StepNothing}}},
@@ -328,7 +374,11 @@ void DrawFpsCounter(double fps) {
 //   time read off the screen finds its place in logs\gunvalkyrie.log
 // - F3 captures the frame on screen, the renderer's draws, shaders, render targets and textures, into
 //   capture\<time> beside the exe; F4 marks a moment, a numbered line in the log. Both are logged with the clock's time.
+// - F5 turns automatic captures on and off: while on, pressing fire, boost or dash (QuickPad, as the game gets them)
+//   captures three frames a fifth of a second apart, for a glitch too quick to press F3 for
 // Drawn by ImGui after the game's frame, so none of it is in a capture.
+std::atomic<bool> g_auto_capture{false};      // F5's automatic captures are on
+std::atomic<bool> g_auto_capture_hit{false};  // QuickPad: fire, boost or dash was pressed with them on
 namespace {
 
 // 754.5 seconds as "12:34.5", an hour or more as "1:02:34.5"
@@ -358,6 +408,10 @@ void DrawCaptureNotice() {
     char clock[32];
     ClockText(logx::Seconds(), clock, sizeof clock);
     bool alt = ImGui::GetIO().KeyAlt;  // Alt + F4 closes the window
+    constexpr int kBurst = 3;             // captures for each press, with automatic captures on
+    constexpr double kBurstGap = 0.2;     // seconds between them
+    static int burst_left = 0, burst_done = 0;
+    static double burst_next = 0;
     if (ImGui::IsKeyPressed(ImGuiKey_F3, false)) {
         LOGR("debug: F3, frame captured at %s", clock);
         std::snprintf(note, sizeof note, "CAPTURED AT %s", clock);
@@ -367,13 +421,40 @@ void DrawCaptureNotice() {
         LOGR("debug: F4, mark %d at %s", marks, clock);
         std::snprintf(note, sizeof note, "MARK %d AT %s", marks, clock);
         noted_at = now;
+    } else if (ImGui::IsKeyPressed(ImGuiKey_F5, false)) {
+        bool on = !g_auto_capture;
+        g_auto_capture = on;
+        g_auto_capture_hit = false;
+        burst_left = 0;
+        LOGR("debug: F5, automatic captures %s at %s", on ? "on" : "off", clock);
+        std::snprintf(note, sizeof note, "AUTO CAPTURE %s AT %s", on ? "ON" : "OFF", clock);
+        noted_at = now;
+    }
+    // fire, boost or dash pressed: three captures, the first at once
+    if (g_auto_capture_hit.exchange(false) && g_auto_capture && burst_left == 0) {
+        burst_left = kBurst;
+        burst_done = 0;
+        burst_next = now;
+    }
+    if (burst_left > 0 && now >= burst_next && !gpu::g_capture) {
+        gpu::g_capture = true;
+        burst_left--;
+        burst_done++;
+        burst_next = now + kBurstGap;
+        LOGR("debug: automatic capture %d of %d at %s", burst_done, kBurst, clock);
+        std::snprintf(note, sizeof note, "AUTO CAPTURE %d/%d AT %s", burst_done, kBurst, clock);
+        noted_at = now;
     }
     float s = std::max(16.0f, ImGui::GetIO().DisplaySize.y / 45.0f);
     float right = ImGui::GetIO().DisplaySize.x - s * 0.6f;
     ImDrawList* dl = ImGui::GetForegroundDrawList();
     bool noting = now - noted_at < 3.0;
-    ShadowText(dl, s, right, s * 0.5f, noting ? IM_COL32(96, 255, 96, 255) : IM_COL32(255, 255, 255, 140),
-               noting ? note : "DEBUG MODE  F3: CAPTURE  F4: MARK");
+    bool armed = g_auto_capture;
+    ShadowText(dl, s, right, s * 0.5f,
+               noting ? IM_COL32(96, 255, 96, 255) : armed ? IM_COL32(255, 176, 64, 255) : IM_COL32(255, 255, 255, 140),
+               noting  ? note
+               : armed ? "AUTO CAPTURE ON: FIRE, BOOST OR DASH  F5: OFF"
+                       : "DEBUG MODE  F3: CAPTURE  F4: MARK  F5: AUTO CAPTURE");
     ShadowText(dl, s * 1.4f, right, s * 1.7f, IM_COL32(255, 255, 255, 230), clock);
 }
 

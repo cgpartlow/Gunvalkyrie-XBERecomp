@@ -1,7 +1,19 @@
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
+#include <atomic>
+
 #include "app/app.h"
+#include "common/pc_controls.h"
 #include "common/quick_menu.h"
 #include "common/ui_font.h"
 #include "common/ui_upscale.h"
+#include "imgui.h"
 
 namespace gv {
 extern bool g_fps_counter;        // quick_settings.cpp: DISPLAY > FPS COUNTER
@@ -11,18 +23,70 @@ extern bool g_modern_controls;    // quick_settings.cpp: CONTROLS > MODERN CONTR
 extern uint32_t g_look_sensitivity;  // quick_settings.cpp: CONTROLS > LOOK SENSITIVITY
 extern bool g_left_strafe;        // quick_settings.cpp: CONTROLS > LEFT STICK
 extern bool g_skip_logos;         // logos.cpp, quick_settings.cpp: DISPLAY > SKIP LOGOS
+extern uint32_t g_mouse_sensitivity;  // controls.cpp, quick_settings.cpp: CONTROLS > MOUSE SENSITIVITY
+extern bool g_invert_mouse_y;         // controls.cpp, quick_settings.cpp: CONTROLS > INVERT MOUSE Y
+extern uint32_t g_hide_cursor;    // quick_settings.cpp: DISPLAY > MOUSE CURSOR (kCursorAutoHide, Hidden, Shown)
 void DrawFpsCounter(double fps);  // quick_settings.cpp
 void DrawCaptureNotice();          // quick_settings.cpp: debug mode's F3 note
 
-// each frame inside ImGui's: the FPS counter, then the quick menu over it
+namespace {
+
+// DISPLAY > MOUSE CURSOR: hidden once the mouse has been still this long, or always, while the quick menu is closed
+constexpr double kCursorIdleSeconds = 2.0;
+constexpr uint32_t kCursorAutoHide = 0, kCursorHidden = 1;
+// posted to the game window when the cursor is hidden or shown: the window thread sets it at once, as only the
+// window's own thread can (ImGui's backend sets it on the render thread too, where SetCursor does nothing, and the
+// window thread's WM_SETCURSOR comes only when the mouse moves)
+constexpr UINT kCursorRefresh = WM_APP + 0x20;
+std::atomic<bool> g_cursor_hidden{false};
+
+// inside the ImGui frame, after the quick menu: hidden is ImGuiMouseCursor_None, which ImGui's WM_SETCURSOR handling
+// gives the window from then on, and the window is told to apply it now when it changes. While the mouse looks
+// (pc_controls.h MouseCaptured: held in the window's middle) it is hidden whatever the setting says
+void UpdateCursor() {
+    static double moved_at = 0;
+    ImGuiIO& io = ImGui::GetIO();
+    double now = ImGui::GetTime();
+    bool clicked = false;
+    for (bool down : io.MouseDown) clicked |= down;
+    if (io.MouseDelta.x != 0 || io.MouseDelta.y != 0 || clicked || io.MouseWheel != 0) moved_at = now;
+    bool hide = MouseCaptured() ||
+                (!QuickMenuOpen() && (g_hide_cursor == kCursorHidden ||
+                                      (g_hide_cursor == kCursorAutoHide && now - moved_at > kCursorIdleSeconds)));
+    if (hide) ImGui::SetMouseCursor(ImGuiMouseCursor_None);
+    if (hide != g_cursor_hidden.exchange(hide)) PostMessageW(static_cast<HWND>(app::Window()), kCursorRefresh, 0, 0);
+}
+
+}  // namespace
+
+// each frame inside ImGui's: the FPS counter, then the quick menu over it, then the mouse cursor shown or hidden
 void Ui(double fps) {
     DrawFpsCounter(fps);
     DrawCaptureNotice();
     DrawQuickMenu();
+    UpdateCursor();
 }
 
-// the game window is up: the quick menu's font before the renderer builds the font atlas
-void Window(void*) { LoadUiFont(); }
+// window thread, each message after ImGui's: the raw mouse and the wheel (pc_controls.h, never taken), then the cursor
+// hidden or shown at once, while it is over the client area
+bool Message(void* window, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t* result) {
+    if (ControlsMessage(window, msg, wp, lp, result)) return true;
+    if (msg != kCursorRefresh) return false;
+    HWND hwnd = static_cast<HWND>(window);
+    POINT at;
+    RECT client;
+    if (GetCursorPos(&at) && WindowFromPoint(at) == hwnd && ScreenToClient(hwnd, &at) && GetClientRect(hwnd, &client) &&
+        PtInRect(&client, at))
+        SetCursor(g_cursor_hidden ? nullptr : LoadCursorW(nullptr, MAKEINTRESOURCEW(32512)));  // IDC_ARROW
+    *result = 0;
+    return true;
+}
+
+// the game window is up: the quick menu's font before the renderer builds the font atlas, and the mouse's raw input
+void Window(void* hwnd) {
+    LoadUiFont();
+    ControlsWindow(hwnd);
+}
 
 // started with --upscale-ui (quick menu GRAPHICS > BUILD UPSCALED UI): this run is the UI upscaler, which starts the
 // game again when it is done and never returns
@@ -49,13 +113,16 @@ const app::GameInfo app::kGame = {
                 {"left_stick_strafe", &gv::g_left_strafe, nullptr},
                 {"ui_typeface", &gv::g_ui_typeface, nullptr},
                 {"skip_logos", &gv::g_skip_logos, nullptr},
-                {"look_sensitivity", nullptr, &gv::g_look_sensitivity}},  // game settings kept in the settings file
-    .load = nullptr,                         // reads more from the settings file's toml::table
-    .save = nullptr,                         // writes more into it
+                {"invert_mouse_y", &gv::g_invert_mouse_y, nullptr},
+                {"hide_cursor", nullptr, &gv::g_hide_cursor},
+                {"look_sensitivity", nullptr, &gv::g_look_sensitivity},
+                {"mouse_sensitivity", nullptr, &gv::g_mouse_sensitivity}},  // game settings kept in the settings file
+    .load = gv::LoadControls,                // keyboard_mouse, [keys] and [buttons] (pc_controls.h)
+    .save = gv::SaveControls,                // written back
     .init = gv::Init,                        // after the settings load: --upscale-ui runs the UI upscaler instead
     .loaded = nullptr,                       // image in memory, before its entry point runs
-    .window = gv::Window,                    // the game window is up: the quick menu's font
-    .message = nullptr,                      // window messages first; true takes one
+    .window = gv::Window,                    // the game window is up: the quick menu's font, the raw mouse
+    .message = gv::Message,                  // window messages after ImGui's: the raw mouse, the wheel, the cursor
     .ui = gv::Ui,                            // ImGui drawing each frame: the FPS counter and the quick menu (F1)
     .pad = gv::QuickPad,                     // a polled pad: BACK + START opens the quick menu, which holds the game's input
     .rumble = nullptr,                       // changes a rumble before it is set

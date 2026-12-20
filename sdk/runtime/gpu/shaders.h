@@ -120,6 +120,9 @@ struct DrawConstants {
     // POINTSCALE_A, _B, _C and the viewport's height in console pixels
     float psize[4];
     float pscale[4];
+    // per kTexTarget stage: a target holding a widened camera's reflection (fit::Scale::reflection) read through the
+    // console's projection, its reads scaled across by this about the middle (1 / WidenFactor); 0 for none
+    float wideread[4];
 };
 
 }  // namespace gpu

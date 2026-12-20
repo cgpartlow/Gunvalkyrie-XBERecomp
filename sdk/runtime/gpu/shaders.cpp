@@ -59,6 +59,7 @@ const char* kCommonTail = R"(    float4 spread[4];
     float4 scr;
     float4 psize;
     float4 pscale;
+    float4 wideread;
 };
 )";
 
@@ -402,6 +403,9 @@ std::string TexUv(const TexInfo& t, int i, const std::string& uv) {
     if (t.rect) n += F(" / texsize[%d].xy", i);
     n += F(" + texsize[%d].zw", i);
     if (!(t.flags & kTexTarget)) return n;
+    // a widened camera's reflection holds the frame's wide view: read through the console's 4:3 projection, squeezed
+    // across about the middle (DrawConstants::wideread)
+    n = "squeezex(" + n + F(", wideread[%d])", i);
     // rtshift is in host pixels across; targets scaled apart (anamorphic widescreen) have rtscale.x times as many down
     std::string step = "ddx(" + n + ") + ddy(" + n + ") * rtscale.x";
     return n + F(" + rtshift[%d] * (", i) + step + ")";
@@ -495,6 +499,8 @@ std::string TexFetch(const PixelKey& k, int i) {
 const char* kPsSbyte = R"(
 // unorm to byte b, less lo under 128 or hi from 128, over d
 float3 sbyte(float3 u, float lo, float hi, float d) { float3 b = u * 255; return (b - (b >= 128 ? hi : lo)) / d; }
+// uv scaled across about the middle by k, unchanged for k 0 (TexUv: a widened reflection read through 4:3)
+float2 squeezex(float2 uv, float k) { return k > 0 ? float2(0.5 + (uv.x - 0.5) * k, uv.y) : uv; }
 float4 signedtexels(float4 u) { float4 b = round(u * 255); return (b - (b >= 128 ? 256 : 0)) / 127; }
 // a bump map's du dv (blue, green) at uv: the four texels round it each read as a two's complement byte, then filtered
 // (the console converts its texels before it filters: between +2 and -2, 0x02 and 0xFE, lies 0, not 0x80's -1)
@@ -926,7 +932,10 @@ std::string FixedVertexHlsl(uint16_t regs, bool pretransformed, uint64_t decode,
         s += "    float4 md = " + src(0, "mat[0]") + ", ms = " + src(1, "mat[2]") + ", ma = " + src(2, "mat[1]") +
              ", me = " + src(3, "mat[3]") + ";\n";
         s += "    float3 la = 0, ld = 0, ls = 0;\n";
-        s += (f.light & 4) ? "    float3 eye = -normalize(vp);\n" : "    float3 eye = float3(0, 0, 1);\n";
+        // toward the viewer: from the vertex (LOCALVIEWER), else straight back along view space's -z, the camera
+        // looking down +z (wined3d's lighting, checked against Windows drivers, uses the same). +z faced away from
+        // the camera, so only back facing surfaces caught a highlight (GunValkyrie's chapter 1 rocks lost their shine)
+        s += (f.light & 4) ? "    float3 eye = -normalize(vp);\n" : "    float3 eye = float3(0, 0, -1);\n";
         for (int n = 0; n < 8; n++) {
             uint32_t type = (f.types >> (n * 2)) & 3;  // D3DLIGHTTYPE: 1 point, 2 spot, 3 directional
             if (!type) continue;
@@ -947,7 +956,13 @@ std::string FixedVertexHlsl(uint16_t regs, bool pretransformed, uint64_t decode,
             s += F("        la += att * lt[%d].rgb;\n", b + 2);
             s += "        float nl = dot(vn, l);\n";
             s += F("        ld += att * lt[%d].rgb * max(nl, 0);\n", b);
-            if (f.light & 2) s += F("        if (nl > 0) ls += att * lt[%d].rgb * pow(max(dot(vn, normalize(l + eye)), 0), mat[4].x);\n", b + 1);
+            // the halfway vector; a light straight behind the viewer leaves it zero, and no highlight (pow(0, 0) is
+            // not taken either)
+            if (f.light & 2) {
+                s += "        float3 hv = l + eye;\n";
+                s += "        float nh = dot(hv, hv) > 0 ? dot(vn, normalize(hv)) : 0;\n";
+                s += F("        if (nl > 0 && nh > 0) ls += att * lt[%d].rgb * pow(nh, mat[4].x);\n", b + 1);
+            }
             s += "    }\n";
         }
         s += "    oD0 = float4(me.rgb + ma.rgb * (amb.rgb + la) + md.rgb * ld, md.a);\n";

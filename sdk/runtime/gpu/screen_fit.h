@@ -21,10 +21,10 @@ struct Draw {
     bool program = false;         // a vertex program's: the title's own matrices, the console's 4:3 projection
     bool depth = false;           // ...tested against depth (3D, not a pass over the screen)
     bool wide_target = false;     // not the screen: a target of the screen's shape (the scene drawn for an effect)
-    bool square_target = false;   // not the screen: a target of another shape (a reflection, read through the
+    bool square_target = false;   // not the screen: a target of another shape (a reflection, read back through the
                                   // console's projection)
-    bool wide_projection = false; // fixed function, through the widened camera projection (m11 / m00 is 4:3 over
-                                  // WidenFactor)
+    bool wide_projection = false; // fixed function, through the widened camera projection (m11 / m00 is the
+                                  // target's shape times WidenFactor, WideProjection)
     bool additive = false;        // blended onto what is there (destination factor one): it hides nothing
     bool textured = false;        // its pixel stage reads a texture (SampledStages)...
     bool target = false;          // ...that is a render target
@@ -40,14 +40,21 @@ struct Draw {
 // clip: the console's viewport and scissor move with the draw (a scissor, or a viewport short of the target); a
 // viewport over the whole target clips at the target's own edges, so screen space draws moved past the 4:3 middle
 // (the HUD's sides, src/game/hud.cpp) are not cut there.
+// reflection: a widened camera's draw into a reflection target, drawn as wide as the frame's 3D. The renderer marks
+// the target (Target::wide_reflection), and a draw that reads it back through the console's projection (the water's
+// vertex program) has its reads squeezed across by 1 / WidenFactor about the middle (DrawConstants::wideread), so
+// water past the 4:3 edge finds the reflection there.
 struct Scale {
     float x = 0, y = 0;
     bool covers = false;
     float y0 = 0, y1 = 0;
+    bool reflection = false;
 };
 
-// the projection's m11 over m00 is the widened camera's (wide_projection)
-bool WideProjection(float m00, float m11);
+// the projection's m11 over m00 is a widened camera's drawing into a w by h target (wide_projection): the target's
+// own shape times WidenFactor. A title's camera sets m11 over m00 to its target's shape (GunValkyrie's: 640 over 480
+// on the screen, 1 in its 64 x 64 water reflection) and the widening divides m00
+bool WideProjection(float m00, float m11, float w, float h);
 
 Scale ForDraw(const Draw& d, float w, float h);
 

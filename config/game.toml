@@ -522,6 +522,23 @@ call = "StrafeBefore"
 at = 0x0005849A
 call = "StrafeMove"
 
+# the keyboard and mouse (src/game/controls.cpp): the player's camera (edi, its body at +8) turns its sight all the
+# way toward where it is to look while the mouse looks, its share of the way a frame (0x26340) put to 1 before and
+# back after; it is kept for FACE AHEAD too
+[[hook]]
+at = 0x000269E4
+call = "CameraTurn"
+
+[[hook]]
+at = 0x000269EB
+call = "CameraFollow"
+
+# and the renderer's camera (0xC3090: an eye and a point just ahead of it) swung to where the player looks at once,
+# not following it
+[[hook]]
+at = 0x000C3090
+call = "CameraSet"
+
 # DISPLAY > SKIP LOGOS (src/game/logos.cpp): each boot logo task's frame count put past its end where it reads it
 [[hook]]
 at = 0x00045933
@@ -565,3 +582,13 @@ call = "PcRowNavBefore"
 [[hook]]
 at = 0x000BFE08
 call = "PcRowNavAfter"
+
+# Esc or B on the title's PRESS START asks to leave the game (src/game/title.cpp): the title's update notes its state
+[[hook]]
+at = 0x00138C50
+call = "TitleUpdate"
+
+# the Void's shimmer (src/game/screen_fx.cpp): the quad's last vertex gets the v the game stored over its u
+[[hook]]
+at = 0x00063FC9
+call = "VoidQuadFix"

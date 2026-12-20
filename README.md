@@ -12,6 +12,7 @@ The latest version can be downloaded from the [Releases](../../releases) page.
 
 1. Extract the zip anywhere you like.
 2. Put your game files in the `assets` folder: a disc image (`.iso`), or the extracted files, `default.xbe` with the `data` and `Media` folders beside it.
+   Or keep the game where it is: if `assets` has no game, a box says so, with **Browse...** to choose the disc image or the `default.xbe` of the extracted files (the place is kept in `settings.toml` as `game_path`), **Try Again** after putting the game in `assets`, and **Exit**. `assets` is always looked in first.
 3. Run `Gunvalkyrie.exe`. The first start compiles the game's code for your PC behind a progress window. This only happens once.
 
 ### Which version of the game you need
@@ -31,7 +32,7 @@ Playable, from the title screen through the hub, the stages and the bosses. The 
 
 Goals, in order:
 1. Run exactly as on the Xbox, without bugs or visual glitches. Please report anything that looks or plays differently from the console in the [Issues](../../issues).
-2. Then modern PC features: widescreen, high frame rates (by frame interpolation), higher resolutions (render scale), anti-aliasing and modern controls are done; mouse and keyboard are next.
+2. Then modern PC features: widescreen, high frame rates (by frame interpolation), higher resolutions (render scale), anti-aliasing, modern controls and keyboard and mouse are done.
 
 ## Features
 ### Quick Menu
@@ -39,13 +40,15 @@ Press **F1**, or **Back + Start** on a controller, at any time, or choose **PC G
 
 | Page | Settings |
 |---|---|
-| **DISPLAY** | Aspect ratio, ultrawide, HUD, cutscene zoom, display mode, resolution, frame rate cap, frame interpolation, V-Sync, FPS counter, skip logos |
-| **GRAPHICS** | Render scale, texture filtering, anti-aliasing (FXAA, SMAA), MSAA, upscaled UI, UI font, build upscaled UI, replacement textures, texture dumping |
+| **DISPLAY** | Aspect ratio, ultrawide, HUD, cutscene zoom, display mode, resolution, frame rate cap, frame interpolation, V-Sync, FPS counter, mouse cursor, skip logos |
+| **GRAPHICS** | Render scale, texture filtering, UI filter (the HUD, menus and text sharp or smoothed), anti-aliasing (FXAA, SMAA), MSAA, upscaled UI, UI font, build upscaled UI, replacement textures, texture dumping |
 | **SOUND** | Audio output |
-| **CONTROLS** | Modern controls, the left stick strafing or turning, look sensitivity, invert the right stick's up and down (the camera and aim) |
+| **CONTROLS** | Modern controls, the left stick strafing or turning, look sensitivity, invert the right stick's up and down (the camera and aim), keyboard and mouse on or off, mouse sensitivity, invert the mouse's up and down |
+| **KEYS** | The keyboard's and mouse's bindings: two keys (or mouse buttons, or the wheel) for each of the controller's buttons and stick directions, and for the quick menu |
+| **BUTTONS** | The controller's buttons swapped round: which of its buttons each of the game's buttons comes from |
 | **DEBUG** | Stage select |
 
-A controller, the keyboard (arrows, Enter, Q and E for the pages, Esc to close) or the mouse works it, and every change is applied and saved at once. The game stands still while it is open (paused, still drawn behind the menu) and gets no controller input, nor after it closes until every button is let go.
+A controller, the keyboard (arrows, Enter, Q and E for the pages, Esc to close) or the mouse works it, and every change is applied and saved at once. The game stands still while it is open (paused, still drawn behind the menu) and gets no input, nor after it closes until every button and key is let go.
 
 ### Stage Select
 **DEBUG > STAGE SELECT** plays any stage, whatever your save has reached: pick one (the ten areas, Valley 1 to Yggdrasill 2, and the five bosses), then at the hub choose **NEXT STAGE**, any area and your character, and the stage you picked loads instead. It is not saved: it is off each time the game starts, and set back to OFF it leaves the hub's choice alone.
@@ -66,6 +69,39 @@ Gunvalkyrie's logic takes one step per frame, so drawing more frames used to spe
 - **LEFT STICK: STRAFE** (the default): the left stick moves the character the way it points from the view (where the camera and sight look, up to 40 degrees off the way the character faces), any way at the same speed, back as fast as ahead, while it keeps facing ahead, so the stick turned round makes a smooth circle. Turning is the right stick's, at the edge of the view as above. Pointed more back than across, the character plays its back step, moved at the run's speed. Changes of direction are smoothed: pushed from one side to the other, or flicked through the middle, the character slows and speeds up again, and let go, it slows to a stop the way it was going. The game has no strafe of its own, so sideways the character plays its forward run, and its back step is a slower move than the run, so the steps do not quite keep up with the ground.
 - **LEFT STICK: TURN**: the left stick is the console's, ahead and back moving and across turning.
 - Either way, with the left stick clicked the boost moves (dash, side step, back step) go the way it points, as on the console, and **clicking it turns the character to face where the sight is**, so a dash goes straight ahead of the view, a side step straight across it and a back step straight back; the view stays where it was. Clicking the right stick for a quick turn reads the right stick as on the console.
+- **Walking ahead, the character turns to face where the view looks**, over about half a second, while the view stays where it is, so it is never left running a little to one side of the sight.
+
+### Keyboard and Mouse
+The keyboard and mouse play like a PC shooter's, beside any controller (whichever was used last plays):
+- **The mouse looks**: across it turns the character and the view with it at once, up and down it aims the view. The game's camera swings round after where you look over about a third of a second; with the mouse it is put there at once. The cursor is hidden and held in the window while you play, and let go in menus, in the quick menu and when the window is not in front.
+- **CONTROLS > MOUSE SENSITIVITY** (1 to 40, 10 at first: 0.05 degrees a count of the mouse's movement) and **INVERT MOUSE Y**.
+- The keys play with modern controls' ways whatever CONTROLS says: **WASD** moves the way it points from the view (strafing).
+- **KEYBOARD AND MOUSE: OFF** leaves the game to the controllers.
+
+| Key | Does | Controller |
+|---|---|---|
+| W A S D | Move | Left stick |
+| Mouse | Look and turn | Right stick |
+| Left click | Fire (hold to lock on) | Right trigger |
+| Space | Boost jump | Left trigger |
+| Left Shift | Boost moves (dash) | Left stick click |
+| Q | Quick turn | Right stick click |
+| 1, 2, 3 | Weapons | X, Y, B |
+| Wheel | Next and previous weapon (X, Y and B in turn) | |
+| Right click | Plasma hook | B |
+| Tab | Map | White |
+| T | Elapsed time | Black |
+| Esc | Pause | Start |
+| Arrows, Enter, Backspace | Menus: move, select, cancel | D-pad, A, B |
+| F1 | Quick menu | Back + Start |
+
+Every one of them can be changed on the quick menu's **KEYS** page: choose an action and its key or alternate, then press the key, mouse button or wheel notch for it (a key another action had is taken from it; Delete, or X on a controller, clears one). They are kept in `settings.toml`'s `[keys]` table.
+
+### Leaving the Game
+On the title screen's **Please press START to begin.**, **Esc** or **B** asks **Exit Gunvalkyrie?** in the quick menu's look, with YES lit: **A** or **Enter** leaves, **B** or **Esc** goes back to the title (the mouse can click either). There Esc does not act as Start; Enter begins the game.
+
+### Controller Buttons
+The quick menu's **BUTTONS** page swaps the controller's buttons round: choose one of the game's buttons, then press the controller's button it is to come from (the game button that had that one gets the old one, so every button still does something). The quick menu itself always reads the controller as it is. They are kept in `settings.toml`'s `[buttons]` table.
 
 ### Widescreen
 Gunvalkyrie only ever drew a 4:3 picture. On a 16:9 or wider display the port draws it in the display's shape: the 3D shows more at the sides at the same height (Hor+), not stretched and not cropped. The game's culling is widened while a frame is drawn, so nothing pops in or out at the new edges, but its logic still sees the original 4:3 view: enemies, aiming and the attract mode's recorded demos play exactly as at 4:3. The HUD, menus and text were made for a 4:3 screen and keep their shape. Menus and text stay in the middle of the screen; the HUD's gauges and weapons move out to the screen's sides (see **HUD** below). Full screen pictures (the loading screens) stay 4:3 between black bars. Fades and screen effects (the boost jets' heat distortion) still cover the whole screen.
@@ -91,9 +127,10 @@ The console drew without any. **GRAPHICS > ANTI-ALIASING** smooths edges over th
 Shaders are compiled once and kept in `shader_cache` beside the exe, so a scene only stutters the first time it is ever seen, not every time the game starts. The port also keeps `shaders.list` beside the exe, a list of how each shader the game has needed is made (recipes, none of the game's code). On start, the shaders your cache lacks are compiled in the background while the game boots. A release built with `release.bat` includes the list, so a new install compiles them before they are first needed. From the Links 2004 port.
 
 ### Debug Mode
-For reporting a visual glitch: start the game with `run_debug.bat` (in the repository, or beside the exe in a release) instead of the exe. The top right shows **DEBUG MODE  F3: CAPTURE  F4: MARK** and a clock, the time since the game started (12:34.5 is 12 minutes 34.5 seconds). It is the log's own clock: each line of `logs\gunvalkyrie.log` starts with the same time in seconds.
+For reporting a visual glitch: start the game with `run_debug.bat` (in the repository, or beside the exe in a release) instead of the exe. The top right shows **DEBUG MODE  F3: CAPTURE  F4: MARK  F5: AUTO CAPTURE** and a clock, the time since the game started (12:34.5 is 12 minutes 34.5 seconds). It is the log's own clock: each line of `logs\gunvalkyrie.log` starts with the same time in seconds.
 
-- **F3** captures the next frame into `capture\HHMMSS` beside the exe: every draw and its state (`frame.txt`), the shaders made for them, each render target as the frame moves between them and the textures used, as images. **CAPTURED AT 12:34.5** confirms it, and the log gets a line with that time.
+- **F3** captures the next frame into `capture\HHMMSS` beside the exe: every draw and its state (`frame.txt`), the shaders made for them, each render target as the frame moves between them and the textures used, as images. **CAPTURED AT 12:34.5** confirms it, and the log gets a line with that time. With frame interpolation on it also saves the frames drawn between: `before.bmp` (the frame before), `between_1.bmp` on, then `final.bmp`, and `frame.txt` ends with what each draw was drawn part way from.
+- **F5** turns automatic captures on or off, for a glitch too quick to press F3 for: while on (**AUTO CAPTURE ON** at the top right), each press of fire, boost or dash, on the controller or the keyboard and mouse, captures three frames a fifth of a second apart (folders `HHMMSS`, then `HHMMSS_2` on within the same second).
 - **F4** marks a moment without capturing, for a bug that is not a single frame (a sound, a stutter, a wrong path): **MARK 1 AT 12:34.5**, and a numbered line in the log with that time.
 
 Zip the capture folder with `logs\gunvalkyrie.log` to report a glitch, with the times you noted.
@@ -110,9 +147,11 @@ Settings are kept in `settings.toml` beside the exe and can be edited while the 
 | `hud_wide` | `true` puts the HUD's sides at the screen's sides (default), `false` keeps it 4:3 in the middle |
 | `cutscene_zoom` | `"fill"` (default) zooms the letterboxed cutscenes to fill the display, `"fit"` to the console's width between thin bands, `"off"` as drawn |
 | `fps_counter` | `true` or `false` |
+| `hide_cursor` | the mouse cursor over the game: `0` hidden once the mouse is still for 2 seconds (default), `1` always hidden, `2` always shown; it shows while the quick menu is open |
 | `skip_logos` | `true` skips the SEGA, Smilebit and CRI logos at start, `false` plays them (default) |
 | `generated_textures` | `true` uses the upscaled UI once built (default), `false` the game's own |
 | `ui_typeface` | `true` the upscaled menu font's letters from its typeface (default), `false` its own |
+| `ui_filter` | `"original"` the HUD, menus and text as the game filters them, sharp texels (default), `"bilinear"` smoothed |
 | `anti_aliasing` | `"off"` (default), `"fxaa"` or `"smaa"`, over the finished frame |
 | `msaa` | samples per pixel the screen is drawn with: `1` (off, default), `2`, `4` or `8` |
 | `frame_interpolation` | `true` draws frames between the game's 60 a second up to `fps_cap` (default), `false` the game's own only |
@@ -120,6 +159,11 @@ Settings are kept in `settings.toml` beside the exe and can be edited while the 
 | `left_stick_strafe` | with modern controls, `true` the left stick strafes and the right stick turns (default), `false` the left stick turns as the console |
 | `look_sensitivity` | how fast modern controls move the view, percent, 25 to 300 (default 100) |
 | `invert_right_stick_y` | `true` swaps the right stick's up and down on every controller, `false` as the console (default) |
+| `keyboard_mouse` | `true` the keyboard and mouse play as controller 1 (default), `false` the controllers alone |
+| `mouse_sensitivity` | how far the mouse turns the view, 1 to 40, 0.005 degrees a count each (default 10) |
+| `invert_mouse_y` | `true` the mouse up looks down, `false` up (default) |
+| `[keys]` | each action's keys, a list of up to two names (`fire = ["Mouse Left"]`, `boost = ["Space"]`, `next_weapon = ["Wheel Down"]`) |
+| `[buttons]` | each of the game's buttons and the controller's button it comes from (`a = "A"`, `right_trigger = "RT"`) |
 
 ## Building
 ### 1. Add the Required Game Files
@@ -135,6 +179,7 @@ Run `build.bat`. The first build recompiles the whole game and takes a while. Th
 - `config/game.toml`: the recompiler's config, with the XDK function and data addresses in the game's executable.
 - `src/common/game_info.cpp`: the game's description for the runtime.
 - `src/common/quick_menu.cpp`, `quick_settings.cpp`, `ui_font.cpp`: the quick menu and its pages, adapted from the Links 2004 port's.
+- `src/common/pc_controls.cpp`: the keyboard and mouse as controller 1, their bindings and the controller's buttons rebound, adapted from the Links 2004 port's; `src/game/controls.cpp`: modern controls and the mouse look.
 - `src/game/options_menu.cpp`: OPTIONS > PC GRAPHICS; `src/game/pause.cpp`: the game held still while the quick menu is open.
 - `src/common/ui_upscale.cpp`, `ui_textures.cpp`, `menu_typeface.cpp`, `zip_read.cpp`: the UI upscaler, from the Links 2004 port's, the reader of the game's 2D textures and the menu font drawn from its typeface.
 - `fonts`: the quick menu's fonts and the menu font's typeface: Okolaks (OFL 1.1) and IPAMincho (IPA Font License v1.0).

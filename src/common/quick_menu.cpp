@@ -1,5 +1,5 @@
 // quick_menu.h: the quick menu, drawn with ImGui over the game in the game's own look. Adapted from the Links 2004
-// port's, without its CONTROLS page.
+// port's, with its KEYS page (the keyboard's and mouse's bindings) and a BUTTONS page for the controller's.
 #include "common/quick_menu.h"
 
 #include <algorithm>
@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "app/app.h"
+#include "common/pc_controls.h"
 #include "common/ui_font.h"
 #include "core/log.h"
 #include "imgui.h"
@@ -20,6 +21,10 @@ namespace gv {
 
 extern bool g_invert_right_y;  // quick_settings.cpp: CONTROLS > INVERT RIGHT STICK Y
 void ModernPad(int port, input::Pad& pad);  // src/game/controls.cpp: CONTROLS > MODERN CONTROLS
+extern std::atomic<bool> g_mouse_aim;       // src/game/controls.cpp: the keyboard and mouse were used last
+bool PressStartUp();                        // src/game/title.cpp: the title's PRESS START is up
+extern std::atomic<bool> g_auto_capture;      // quick_settings.cpp: debug mode's F5, automatic captures on
+extern std::atomic<bool> g_auto_capture_hit;  // ...and fire, boost or dash pressed
 
 namespace {
 
@@ -55,11 +60,19 @@ void Empty(input::Pad& p) {
 }
 
 std::atomic<uint32_t> g_pads[4];    // each controller as last polled
+std::atomic<uint32_t> g_sources[4];  // and its buttons by source (pc_controls.h PadSources), for rebinding
+std::atomic<uint32_t> g_game[4];     // what the game was last given, the keyboard's too
 std::atomic<bool> g_chord[4];       // BACK + START was held at the last poll
 std::atomic<bool> g_toggle{false};  // BACK + START went down: the menu opens or closes at the next frame
 std::atomic<bool> g_open{false};
 std::atomic<bool> g_release{false};  // closed, the game gets nothing until everything is let go
 std::atomic<bool> g_open_asked{false};  // OpenQuickMenu: opens at the next frame
+// Esc or B on the title's PRESS START: the question whether to leave the game, alone, at the next frame (ExitPrompt)
+std::atomic<bool> g_exit_asked{false};
+std::atomic<bool> g_exit_by_pad{false};  // and asked with a controller's B, so its buttons are named
+bool g_esc_held = false;  // Esc was down at the last poll of controller 1
+bool g_b_held[4] = {};    // each controller's B, as the game gets it, at its last poll
+bool g_act_held[4] = {};  // each controller's fire, boost or dash, as the game gets them (debug mode's F5)
 
 uint32_t PadsHeld() {
     uint32_t m = 0;
@@ -69,23 +82,31 @@ uint32_t PadsHeld() {
 
 // ---- the menu's state: the render thread's, under the UI lock ----
 
-enum class Kind { Setting, Action };
+enum class Kind { Setting, Action, Header, Bind, PadBind };
 struct Item {
     Kind kind;
     std::string label, value;
-    int index = 0;  // the page's row
+    int index = 0;        // the page's row, the binding
+    std::string button;   // a binding's controller button
+    std::string keys[2];  // its keys, or (PadBind) the controller's button in keys[0]
 };
 
 int g_page = 0;
 int g_row[8] = {};     // each page's selected item
 int g_scroll[8] = {};  // and its first shown one
 bool g_keys_up = false;  // the keyboard does nothing until every key held as the menu opened is let go
+int g_slot = 0;             // a key binding's selected key, 0 or 1
+enum class Capture { None, Key, Button };
+Capture g_capture = Capture::None;  // waiting for the key or the controller's button a binding gets
+Clock::time_point g_capture_end;    // and given up then
+bool g_pad_armed = false;           // every controller button has been let go since the button capture began
 struct Confirm {
     bool open = false;
     std::string text;
     void (*run)() = nullptr;
 };
 Confirm g_confirm;
+bool g_exit_only = false;  // the menu is only the question whether to leave the game (ExitPrompt)
 uint32_t g_prev = ~0u;
 Clock::time_point g_repeat_at;
 uint32_t g_repeat = 0;
@@ -93,17 +114,50 @@ bool g_controller_last = false;  // the footer names the controller's buttons, e
 
 int Pages() { return std::min(int(QuickPages().size()), 8); }
 
+PageKind PageOf(int page) {
+    const std::vector<QuickPage>& pages = QuickPages();
+    return page >= 0 && size_t(page) < pages.size() ? pages[size_t(page)].kind : PageKind::Settings;
+}
+
+std::string Upper(std::string s) {
+    for (char& c : s) c = char(std::toupper(static_cast<unsigned char>(c)));
+    return s;
+}
+
 std::vector<Item> Items(int page) {
     std::vector<Item> out;
     const std::vector<QuickPage>& pages = QuickPages();
     if (page < 0 || size_t(page) >= pages.size()) return out;
+    switch (pages[size_t(page)].kind) {
+        case PageKind::Keys: {
+            out.push_back({Kind::Header, "ACTION", {}, 0, "CONTROLLER", {"KEY", "ALTERNATE"}});
+            std::vector<Binding> binds = Bindings();
+            for (size_t b = 0; b < binds.size(); b++) {
+                Item it{Kind::Bind, binds[b].does, {}, int(b), binds[b].button, {}};
+                for (int k = 0; k < 2; k++) it.keys[k] = Upper(KeyName(binds[b].key[k]));
+                out.push_back(std::move(it));
+            }
+            out.push_back({Kind::Action, "RESET KEYS TO DEFAULT", {}, 0, {}, {}});
+            return out;
+        }
+        case PageKind::Buttons: {
+            out.push_back({Kind::Header, "THE GAME'S BUTTON", {}, 0, "DOES", {"CONTROLLER", ""}});
+            std::vector<PadBinding> binds = PadBindings();
+            for (size_t b = 0; b < binds.size(); b++)
+                out.push_back({Kind::PadBind, binds[b].button, {}, int(b), binds[b].does, {PadSourceName(binds[b].source), ""}});
+            out.push_back({Kind::Action, "RESET BUTTONS TO DEFAULT", {}, 0, {}, {}});
+            return out;
+        }
+        default:
+            break;
+    }
     int i = 0;
     for (const QuickRow& r : pages[size_t(page)].rows)
-        out.push_back({r.confirm ? Kind::Action : Kind::Setting, r.label, r.value ? r.value() : std::string(), i++});
+        out.push_back({r.confirm ? Kind::Action : Kind::Setting, r.label, r.value ? r.value() : std::string(), i++, {}, {}});
     return out;
 }
 
-bool AnyKeyDown() {
+bool ImGuiKeyDown() {
     for (int k = ImGuiKey_NamedKey_BEGIN; k < ImGuiKey_NamedKey_END; k++)
         if (k < ImGuiKey_MouseLeft && ImGui::IsKeyDown(ImGuiKey(k))) return true;
     return false;
@@ -112,6 +166,7 @@ bool AnyKeyDown() {
 void Open() {
     g_prev = ~0u;  // what is held now is not a press
     g_repeat = 0;
+    g_capture = Capture::None;
     g_confirm = {};
     g_keys_up = true;
     g_open = true;
@@ -120,13 +175,27 @@ void Open() {
 
 void Close() {
     g_open = false;
+    g_exit_only = false;
+    g_capture = Capture::None;
     g_confirm = {};
     g_release = true;
     LOGR("quick menu: closed");
 }
 
+// the question alone, over the game, YES lit: A or Enter (or a click on YES) leaves, B or Esc (or NO) goes back
+void ExitPrompt() {
+    Open();
+    g_exit_only = true;
+    g_controller_last = g_exit_by_pad;
+    g_confirm = {true, "Exit Gunvalkyrie?", [] {
+                     LOGR("quick menu: leaving the game");
+                     QuitGame();
+                 }};
+}
+
 // Left, Right or A on a setting
 void Step(const Item& it, int dir) {
+    if (it.kind != Kind::Setting) return;
     const QuickRow& r = QuickPages()[size_t(g_page)].rows[size_t(it.index)];
     if (!r.step) return;
     r.step(dir);
@@ -135,28 +204,61 @@ void Step(const Item& it, int dir) {
 }
 
 void Accept(const Item& it) {
-    if (it.kind == Kind::Setting) {
-        Step(it, 1);
-    } else {
-        const QuickRow& r = QuickPages()[size_t(g_page)].rows[size_t(it.index)];
-        g_confirm = {true, r.confirm, r.run};
+    switch (it.kind) {
+        case Kind::Setting:
+            Step(it, 1);
+            break;
+        case Kind::Bind:
+            g_capture = Capture::Key;
+            g_capture_end = Clock::now() + std::chrono::seconds(5);
+            BeginCapture();
+            break;
+        case Kind::PadBind:
+            g_capture = Capture::Button;
+            g_capture_end = Clock::now() + std::chrono::seconds(5);
+            g_pad_armed = false;
+            break;
+        case Kind::Action:
+            if (PageOf(g_page) == PageKind::Keys) {
+                g_confirm = {true, "Put every key back as it first was?", [] {
+                                 ResetBindings();
+                                 app::Save();
+                             }};
+            } else if (PageOf(g_page) == PageKind::Buttons) {
+                g_confirm = {true, "Put every controller button back as it first was?", [] {
+                                 ResetPadBindings();
+                                 app::Save();
+                             }};
+            } else {
+                const QuickRow& r = QuickPages()[size_t(g_page)].rows[size_t(it.index)];
+                g_confirm = {true, r.confirm, r.run};
+            }
+            break;
+        default:
+            break;
     }
 }
 
 void MovePage(int by) {
     int n = Pages();
     if (n) g_page = (g_page + n + by) % n;
+    g_slot = 0;
 }
 
 void MoveRow(const std::vector<Item>& items, int by) {
-    int n = int(items.size());
-    if (n) g_row[g_page] = (g_row[g_page] + n + by) % n;
+    int n = int(items.size()), r = g_row[g_page];
+    for (int i = 0; i < n; i++) {
+        r = (r + n + by) % n;
+        if (items[size_t(r)].kind != Kind::Header) break;
+    }
+    g_row[g_page] = r;
 }
 
 // what the player did this frame, whichever way
 struct Acts {
     int row = 0, side = 0, page = 0;
-    bool accept = false, back = false;
+    bool accept = false, back = false, clear = false;
+    bool pad_back = false;  // B on a controller, not a key
 };
 
 Acts ReadInput() {
@@ -184,9 +286,11 @@ Acts ReadInput() {
     a.page += int((pressed & kNext) != 0) - int((pressed & kPrev) != 0);
     a.accept |= (pressed & kA) != 0;
     a.back |= (pressed & kB) != 0;
+    a.pad_back = (pressed & kB) != 0;
+    a.clear |= (pressed & kX) != 0;
     // the keyboard, once every key held as the menu opened has been let go
     if (g_keys_up) {
-        g_keys_up = AnyKeyDown();
+        g_keys_up = ImGuiKeyDown();
         return a;
     }
     auto key = [](ImGuiKey k, bool repeat = false) { return ImGui::IsKeyPressed(k, repeat); };
@@ -195,7 +299,10 @@ Acts ReadInput() {
     int page = int(key(ImGuiKey_E) || key(ImGuiKey_PageDown) || key(ImGuiKey_Tab)) - int(key(ImGuiKey_Q) || key(ImGuiKey_PageUp));
     bool accept = key(ImGuiKey_Enter) || key(ImGuiKey_KeypadEnter) || key(ImGuiKey_Space);
     bool back = key(ImGuiKey_Escape) || key(ImGuiKey_Backspace);
-    if (row || side || page || accept || back || io.MouseDelta.x != 0 || io.MouseDelta.y != 0) g_controller_last = false;
+    bool clear = key(ImGuiKey_Delete);
+    if (row || side || page || accept || back || clear || io.MouseDelta.x != 0 || io.MouseDelta.y != 0)
+        g_controller_last = false;
+    a.clear |= clear;
     a.row += row;
     a.side += side;
     a.page += page;
@@ -367,20 +474,39 @@ void Board(ImDrawList* dl, float x0, float y0, float x1, float y1, float u) {
     Brass(dl, x1, y0, x1 + b, y1, false);
 }
 
-const char* Footer() {
-    return g_controller_last ? "D-PAD: SELECT AND CHANGE      A: CHANGE      TRIGGERS: PAGE      B: CLOSE"
-                             : "ARROWS: SELECT AND CHANGE      ENTER: CHANGE      Q / E: PAGE      ESC OR F1: CLOSE";
+const char* Footer(const Item* it) {
+    bool pad = g_controller_last;
+    if (g_capture == Capture::Key)
+        return pad ? "PRESS A KEY, A MOUSE BUTTON OR THE WHEEL FOR IT      B: CANCEL"
+                   : "PRESS A KEY, A MOUSE BUTTON OR THE WHEEL FOR IT      (5 SECONDS)";
+    if (g_capture == Capture::Button) return "PRESS THE CONTROLLER'S BUTTON FOR IT      ESC: CANCEL";
+    if (it && it->kind == Kind::Bind)
+        return pad ? "A: CHANGE KEY      X: CLEAR      LEFT / RIGHT: KEY OR ALTERNATE      B: CLOSE"
+                   : "ENTER: CHANGE KEY      DELETE: CLEAR      LEFT / RIGHT: KEY OR ALTERNATE      ESC: CLOSE";
+    if (it && it->kind == Kind::PadBind)
+        return pad ? "A: CHANGE BUTTON (THE OTHER BUTTON SWAPS)      B: CLOSE"
+                   : "ENTER: CHANGE BUTTON (THE OTHER BUTTON SWAPS)      ESC: CLOSE";
+    return pad ? "D-PAD: SELECT AND CHANGE      A: CHANGE      TRIGGERS: PAGE      B: CLOSE"
+               : "ARROWS: SELECT AND CHANGE      ENTER: CHANGE      Q / E: PAGE      ESC OR F1: CLOSE";
 }
 
 // Draws the menu and takes the mouse's part of the input, which needs to know where things are
+void DrawConfirm(ImDrawList* dl, float W, float H, float u, float pw, Acts& acts);
+
 void Draw(std::vector<Item>& items, Acts& acts) {
     ImGuiIO& io = ImGui::GetIO();
     float W = io.DisplaySize.x, H = io.DisplaySize.y;
     ImDrawList* dl = ImGui::GetForegroundDrawList();
     dl->AddRectFilled(ImVec2(0, 0), ImVec2(W, H), Rgb(0, 0, 0, 150));
+    if (g_exit_only) {  // the question alone (ExitPrompt)
+        float u = std::min(H, W / 1.5f) / 100.0f;
+        DrawConfirm(dl, W, H, u, std::min(W * 0.94f, u * 112.0f), acts);
+        return;
+    }
     bool asking = g_confirm.open;  // as the frame began: a click that asks is not also the answer
     bool moved = !asking && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0);
     bool clicked = !asking && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+    if (g_capture != Capture::None) clicked = moved = false;  // the click may be the key a binding gets
     ImVec2 mouse = io.MousePos;
     int pages = Pages();
 
@@ -428,30 +554,42 @@ void Draw(std::vector<Item>& items, Acts& acts) {
                 on ? kOutlineWarm : kOutline);
     }
 
-    // the footer's circuit board
+    // the footer's circuit board (its text once the selected row is known, below)
     float foot = u * 7.0f;
     float bx0 = px + u * 5, bx1 = px + pw - u * 5, by0 = py + ph - foot - u * 0.6f, by1 = py + ph - u * 1.8f;
     Board(dl, bx0, by0, bx1, by1, u);
-    std::string footer = Footer();
-    float fs = Fit(u * 2.2f, bx1 - bx0 - u * 4, footer, Face::Text);
-    Centred(dl, fs, bx0, (by0 + by1 - fs) / 2, bx1 - bx0, kCream, footer, Face::Text, Rgb(0, 0, 0, 160));
 
     // the items: as many as fit, scrolled to keep the selected one in view
     int n = int(items.size());
     int& sel = g_row[g_page];
     int& top = g_scroll[g_page];
     sel = std::clamp(sel, 0, std::max(0, n - 1));
+    if (n && items[size_t(sel)].kind == Kind::Header) MoveRow(items, 1);
+    bool busy = asking || g_capture != Capture::None;  // a click or the wheel is not for the rows
+    if (busy) clicked = moved = false;
     float x0 = px + u * 5, x1 = px + pw - u * 5;
     float ly0 = ty + tabs + u * 1.6f, ly1 = by0 - u * 2.0f;
     float rh = u * 4.8f, size = u * 2.9f;
     int fit = std::max(1, int((ly1 - ly0) / rh));
     // the wheel moves the selection
-    if (!asking && io.MouseWheel != 0 && n) MoveRow(items, io.MouseWheel > 0 ? -1 : 1);
+    if (!busy && io.MouseWheel != 0 && n) MoveRow(items, io.MouseWheel > 0 ? -1 : 1);
     top = std::clamp(top, sel - fit + 1, sel);
     top = std::clamp(top, 0, std::max(0, n - fit));
+    // a binding's columns: what it does, the controller's button, its two keys (a controller binding: its one button)
+    float col_button = x0 + (x1 - x0) * 0.42f, key_w = (x1 - x0) * 0.155f;
+    float col_key[2] = {x0 + (x1 - x0) * 0.60f, x0 + (x1 - x0) * 0.775f};
     for (int i = top; i < n && i < top + fit; i++) {
         Item& it = items[size_t(i)];
         float y = ly0 + rh * float(i - top), text_y = y + (rh - size) / 2;
+        if (it.kind == Kind::Header) {
+            float hs = u * 2.2f, hy = y + rh - hs - u * 1.0f;
+            Text(dl, hs, x0 + u * 4.2f, hy, kTealDim, it.label);
+            Text(dl, hs, col_button, hy, kTealDim, it.button);
+            for (int k = 0; k < 2; k++)
+                if (!it.keys[k].empty()) Centred(dl, hs, col_key[k], hy, key_w, kTealDim, it.keys[k]);
+            Brass(dl, x0 + u * 2, y + rh - u * 0.6f, x1 - u * 2, y + rh - u * 0.2f);
+            continue;
+        }
         bool hover = Inside(mouse, x0, y, x1, y + rh);
         if (hover && moved) sel = i;
         bool on = i == sel;
@@ -461,6 +599,35 @@ void Draw(std::vector<Item>& items, Acts& acts) {
         Tube(dl, x0, y + u * 0.35f, x1, y + rh - u * 0.35f, on);
         ImU32 colour = on ? kYellow : kTealText;
         ImU32 edge = on ? kOutlineWarm : kOutline;
+        if (it.kind == Kind::Bind || it.kind == Kind::PadBind) {
+            float s2 = u * 2.4f;
+            float ls = Fit(s2, col_button - x0 - u * 5.5f, it.label), bs = Fit(s2 * 0.9f, col_key[0] - col_button - u * 1.5f, it.button);
+            Text(dl, ls, x0 + u * 4.2f, y + (rh - ls) / 2, colour, it.label, Face::Label, edge);
+            Text(dl, bs, col_button, y + (rh - bs) / 2, on ? kAmber : Mix(kTealDim, kTealText, 0.4f), it.button, Face::Label,
+                 kOutline);
+            int cells = it.kind == Kind::Bind ? 2 : 1;
+            for (int k = 0; k < cells; k++) {
+                float kx = col_key[k], kw = it.kind == Kind::Bind ? key_w : col_key[1] + key_w - col_key[0];
+                float ky = y + u * 0.75f, kh = rh - u * 1.5f;
+                bool key_on = on && (it.kind == Kind::PadBind || g_slot == k);
+                if (hover && moved && Inside(mouse, kx, y, kx + kw, y + rh) && it.kind == Kind::Bind) g_slot = k;
+                Glass(dl, kx, ky, kx + kw, ky + kh, key_on ? kBlueTop : kTealTop, key_on ? kBlueBottom : kTealBottom,
+                      key_on ? kYellow : kTealRim, kh * 0.3f);
+                bool waiting = key_on && ((it.kind == Kind::Bind && g_capture == Capture::Key) ||
+                                          (it.kind == Kind::PadBind && g_capture == Capture::Button));
+                std::string label = waiting ? (it.kind == Kind::Bind ? "PRESS A KEY" : "PRESS A BUTTON")
+                                            : it.keys[k].empty() ? "-" : it.keys[k];
+                float ks = Fit(s2 * 0.9f, kw - u * 1.2f, label);
+                Centred(dl, ks, kx, ky + (kh - ks) / 2, kw, waiting || key_on ? kYellow : kTealText, label, Face::Label,
+                        key_on ? kOutlineWarm : kOutline);
+                if (clicked && Inside(mouse, kx, y, kx + kw, y + rh)) {
+                    sel = i;
+                    g_slot = k;
+                    Accept(it);
+                }
+            }
+            continue;
+        }
         Text(dl, size, x0 + u * 4.2f, text_y, colour, it.label, Face::Label, edge);
         if (it.kind == Kind::Setting) {
             float vs = Fit(size, (x1 - x0) * 0.42f, it.value);
@@ -483,6 +650,9 @@ void Draw(std::vector<Item>& items, Acts& acts) {
             }
         }
     }
+    std::string footer = Footer(n ? &items[size_t(std::clamp(sel, 0, n - 1))] : nullptr);
+    float fs = Fit(u * 2.2f, bx1 - bx0 - u * 4, footer, Face::Text);
+    Centred(dl, fs, bx0, (by0 + by1 - fs) / 2, bx1 - bx0, kCream, footer, Face::Text, Rgb(0, 0, 0, 160));
     // more above or below: green arrows, as the title menu's
     float ax = px + pw / 2;
     if (top > 0) dl->AddTriangleFilled(ImVec2(ax - u * 1.4f, ly0 - u * 0.2f), ImVec2(ax + u * 1.4f, ly0 - u * 0.2f), ImVec2(ax, ly0 - u * 1.5f), kGreen);
@@ -491,6 +661,14 @@ void Draw(std::vector<Item>& items, Acts& acts) {
     // the question an action asks first, on a circuit board
     if (asking && g_confirm.open) {
         dl->AddRectFilled(ImVec2(px, py), ImVec2(px + pw, py + ph), Rgb(0, 0, 0, 160));
+        DrawConfirm(dl, W, H, u, pw, acts);
+    }
+}
+
+// the question on its circuit board, in the middle of the screen, pw wide at most; a click on YES or NO answers
+void DrawConfirm(ImDrawList* dl, float W, float H, float u, float pw, Acts& acts) {
+    ImVec2 mouse = ImGui::GetIO().MousePos;
+    {
         float qs = u * 2.7f;
         float cw = std::min(pw * 0.86f, std::max(u * 70.0f, Width(qs, g_confirm.text, Face::Text) + u * 12)), ch = u * 22.0f;
         float cx = (W - cw) / 2, cy = (H - ch) / 2;
@@ -511,17 +689,65 @@ void Draw(std::vector<Item>& items, Acts& acts) {
     }
 }
 
+// the controllers' buttons held now, by source, any of them
+uint32_t SourcesHeld() {
+    uint32_t m = 0;
+    for (auto& p : g_sources) m |= p.load();
+    return m;
+}
+
 void Frame() {
     Acts acts = ReadInput();
     std::vector<Item> items = Items(g_page);
+    int n = int(items.size());
+    const Item* cur = n ? &items[size_t(std::clamp(g_row[g_page], 0, n - 1))] : nullptr;
+    // a binding waiting for its key or button: any key (Esc too) for a key, the controller's B leaves it as it was;
+    // any controller button for a button, Esc leaves it; and either after 5 seconds
+    if (g_capture != Capture::None) {
+        bool timeout = Clock::now() > g_capture_end;
+        if (g_capture == Capture::Key) {
+            if (acts.pad_back || timeout || !cur || cur->kind != Kind::Bind) {
+                g_capture = Capture::None;
+            } else if (int key = CaptureKey(); key) {
+                SetBinding(size_t(cur->index), g_slot, key);
+                app::Save();
+                LOGR("quick menu: %s is now %s", cur->label.c_str(), KeyName(key).c_str());
+                g_capture = Capture::None;
+            }
+        } else {
+            uint32_t held = SourcesHeld();
+            bool esc = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+            if (esc || timeout || !cur || cur->kind != Kind::PadBind) {
+                g_capture = Capture::None;
+            } else if (!g_pad_armed) {
+                g_pad_armed = held == 0;
+            } else if (held) {
+                int source = 0;
+                while (!(held & (1u << source))) source++;
+                SetPadBinding(size_t(cur->index), source);
+                app::Save();
+                LOGR("quick menu: %s is now the controller's %s", cur->label.c_str(), PadSourceName(source));
+                g_capture = Capture::None;
+            }
+        }
+        if (g_capture == Capture::None) {
+            g_keys_up = true;   // the key that bound is not also the menu's
+            g_prev = ~0u;       // nor the button
+            items = Items(g_page);
+        }
+        acts = {};
+    }
     Draw(items, acts);
+    if (g_capture != Capture::None) return;
     if (g_confirm.open) {
         if (acts.accept) {
             void (*run)() = g_confirm.run;
             g_confirm = {};
             if (run) run();
+            if (g_exit_only) Close();
         } else if (acts.back) {
             g_confirm = {};
+            if (g_exit_only) Close();
         }
         return;
     }
@@ -533,45 +759,106 @@ void Frame() {
         MovePage(acts.page);
         items = Items(g_page);
     }
-    int n = int(items.size());
+    n = int(items.size());
     if (!n) return;
     if (acts.row) MoveRow(items, acts.row);
     const Item& it = items[size_t(std::clamp(g_row[g_page], 0, n - 1))];
-    if (it.kind == Kind::Setting && acts.side) Step(it, acts.side);
+    if (it.kind == Kind::Bind) {
+        if (acts.side) g_slot = std::clamp(g_slot + acts.side, 0, 1);
+        if (acts.clear) {
+            SetBinding(size_t(it.index), g_slot, 0);
+            app::Save();
+        }
+    } else if (it.kind == Kind::Setting && acts.side) {
+        Step(it, acts.side);
+    }
     if (acts.accept) Accept(it);
 }
 
 }  // namespace
 
-bool QuickMenuOpen() { return g_open || g_open_asked; }
+bool QuickMenuOpen() { return g_open || g_open_asked || g_exit_asked; }
 
 void OpenQuickMenu() { g_open_asked = true; }
 
 void DrawQuickMenu() {
-    bool key = ImGui::IsKeyPressed(ImGuiKey_F1, false), chord = g_toggle.exchange(false);
-    if (key || chord) {
+    bool key = QuickMenuKeyPressed(), chord = g_toggle.exchange(false);
+    if ((key || chord) && g_capture == Capture::None) {
         if (g_open) Close();
         else Open();
     }
     if (g_open_asked.exchange(false) && !g_open) Open();
+    if (g_exit_asked.exchange(false) && !g_open) ExitPrompt();
     if (g_open) Frame();
+    // the mouse looks in play: the cursor held in the window and hidden
+    UpdateMouseCapture(g_open);
+    if (MouseCaptured()) ImGui::SetMouseCursor(ImGuiMouseCursor_None);
 }
 
 void QuickPad(int port, input::Pad& pad) {
     if (port < 0 || port >= 4) return;
+    // A peek (the ports' watcher, every 250 ms) only asks whether the port has a controller: the keyboard and mouse
+    // make port 1 one. All the rest runs for the game's own reads alone, so a peek never takes a wheel notch.
+    if (input::Peeking()) {
+        if (port == 0 && g_keyboard_mouse) pad.connected = true;
+        return;
+    }
+    // the controller itself: the menu's input, BACK + START, its buttons for rebinding, and whether it was used
     uint32_t real = pad.connected ? Mask(pad) : 0;
     g_pads[port] = real;
+    g_sources[port] = pad.connected ? PadSources(pad) : 0;
     bool chord = (real & (kStart | kBack)) == (kStart | kBack);
     if (chord && !g_chord[port].exchange(true)) g_toggle = true;
     else if (!chord) g_chord[port] = false;
-    // nothing to the game while the menu is open, nor after it closes until every button is let go (the B that
-    // closed it, the BACK + START that opened it)
-    if (g_open || g_open_asked) {
+    if (pad.connected) {
+        constexpr int kUsed = 12000;  // a stick pushed this far, or any button, and the controller plays
+        bool used = g_sources[port] != 0 || std::abs(int(pad.lx)) > kUsed || std::abs(int(pad.ly)) > kUsed ||
+                    std::abs(int(pad.rx)) > kUsed || std::abs(int(pad.ry)) > kUsed;
+        if (used) g_mouse_aim = false;
+    }
+    // CONTROLS > BUTTONS: the controller's buttons as rebound; then controller 1 the keyboard and mouse's too
+    RemapPad(pad);
+    uint16_t start = pad.buttons & 0x10;  // the controller's own START, before the keyboard's
+    if (port == 0 && !g_open && !g_open_asked) KeyboardMousePad(pad);
+    // Esc or B on the title's PRESS START: the question whether to leave (Esc's START, its key by default, kept from
+    // the game there, or it would go on to the title menu)
+    bool closed = !g_open && !g_open_asked && !g_exit_asked && !g_release;
+    bool title = closed && PressStartUp();
+    bool b = pad.connected && (Mask(pad) & kB);
+    if (title && b && !g_b_held[port]) {
+        g_exit_by_pad = true;
+        g_exit_asked = true;
+    }
+    g_b_held[port] = b;
+    if (port == 0) {
+        bool esc = EscapeKeyDown();
+        if (title && esc) {
+            pad.buttons = uint16_t((pad.buttons & ~0x10) | start);
+            if (!g_esc_held) {
+                g_exit_by_pad = false;
+                g_exit_asked = true;
+            }
+        }
+        g_esc_held = esc;
+    }
+    g_game[port] = pad.connected ? Mask(pad) : 0;
+    // debug mode's automatic captures (F5): fire (right trigger), boost (left trigger) or dash (left stick click)
+    // pressed, keyboard and mouse included
+    if (g_auto_capture) {
+        bool act = pad.connected && (pad.analog[6] > 0x40 || pad.analog[7] > 0x40 || (pad.buttons & 0x40));
+        if (act && !g_act_held[port] && closed) g_auto_capture_hit = true;
+        g_act_held[port] = act;
+    }
+    // nothing to the game while the menu is open, nor after it closes until every button and key is let go (the B or
+    // Esc that closed it, the BACK + START that opened it)
+    if (g_open || g_open_asked || g_exit_asked) {
         Empty(pad);
         return;
     }
     if (g_release) {
-        if (PadsHeld()) {
+        uint32_t held = 0;
+        for (auto& g : g_game) held |= g.load();
+        if (held) {
             Empty(pad);
             return;
         }

@@ -46,6 +46,9 @@ struct Target {
     uint32_t ms_samples = 0;  // its sample count, 0 none
     bool ms_valid = false;    // the target's picture is in ms: draws go there
     bool ms_newer = false;    // ms drawn since res was last resolved from it
+    // a widened camera drew a reflection into it since its last clear (fit::Scale::reflection): it holds the frame's
+    // wide view, and reads through the console's projection are squeezed across (DrawConstants::wideread)
+    bool wide_reflection = false;
 };
 
 // what the renderer lends an extension, on the render thread

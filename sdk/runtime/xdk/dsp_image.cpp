@@ -3,7 +3,10 @@
 // in image order on 32 sample frames; a mix bin b is X memory 0x1400 + b * 0x20 to read and 0xC00 + b * 0x20 to
 // write, the same storage. Effects are recognised by their decrypted code, the same in every 5849 image seen (HL2,
 // Double Agent, Black, 007): gain, mixer, filter, I3DL2 reverb and crosstalk are reproduced, others (the sample rate
-// converters that feed DMA outputs) are left out and logged.
+// converters that feed DMA outputs) are left out and logged. XDK 4134 images (GunValkyrie) share the gain, filter and
+// reverb and have their own crosstalk (a far weaker cross feed) and mixer (always adds, one gain for both inputs).
+// Buffers outside the mix bins (an image's temporary buffers between its effects) start each frame silent: effects
+// that add to them would otherwise grow without end.
 #include "xdk/dsp_image.h"
 
 #include <algorithm>
@@ -75,7 +78,7 @@ void Decrypt(const uint8_t* key, uint8_t* data, size_t n) {
     }
 }
 
-enum class Kind { None, Gain, Mixer, Filter, Reverb, Crosstalk };
+enum class Kind { None, Gain, Mixer, Filter, Reverb, Crosstalk, Crosstalk4134, Mixer4134, Meter };
 
 // FNV-1a of the decrypted code with word 1, the effect's state address, left out
 uint64_t CodeHash(const std::vector<uint8_t>& code) {
@@ -94,6 +97,10 @@ Kind KindOf(uint64_t hash) {
         case 0xA8ACC4A41FE77751ull: return Kind::Filter;     // 48 words
         case 0x13CF05D0E014E22Eull: return Kind::Reverb;     // 1211 words
         case 0xF1E0A321578CFED9ull: return Kind::Crosstalk;  // 116 words
+        // XDK 4134 (GunValkyrie's dsstdfx.bin)
+        case 0xB29463726E060CC6ull: return Kind::Crosstalk4134;  // 115 words
+        case 0x7A9792E91C15902Cull: return Kind::Mixer4134;      // 39 words
+        case 0xB75B3FD28D093B09ull: return Kind::Meter;          // 39 words: speaker peaks into its state, no sound
         default: return Kind::None;
     }
 }
@@ -247,11 +254,14 @@ struct Reverb {
 };
 
 // The crosstalk effect, per pair of channels: each side adds the other side's output 11 samples back through a
-// one pole low pass (constants the effect sets on its first run)
+// one pole low pass (constants the effect sets on its first run). XDK 4134's is the same program with the feed
+// 0xFFF313 (-0.000394), next to nothing: there the pairs pass through all but unchanged
 struct Crosstalk {
     static constexpr uint32_t kDelay = 11;
-    static constexpr float kPole = 0.924f;    // 0x7645A1
-    static constexpr float kFeed = -0.0585f;  // 0xF88313
+    static constexpr float kPole = 0.924f;          // 0x7645A1
+    static constexpr float kFeed5849 = -0.0585f;    // 0xF88313
+    static constexpr float kFeed4134 = -0.000394f;  // 0xFFF313
+    float feed = kFeed5849;
     float line[2][kDelay] = {};  // each side's output
     float lp[2] = {};
     uint32_t at = 0;
@@ -259,8 +269,8 @@ struct Crosstalk {
     // in and out: left then right; cross: flag bit 1, the cross term is kept
     void Run(const Buffer* in[2], Buffer* out[2], uint32_t frames, bool cross) {
         for (uint32_t i = 0; i < frames; i++) {
-            lp[0] = kPole * lp[0] + kFeed * line[0][at];
-            lp[1] = kPole * lp[1] + kFeed * line[1][at];
+            lp[0] = kPole * lp[0] + feed * line[0][at];
+            lp[1] = kPole * lp[1] + feed * line[1][at];
             float left = Limit((*in[0])[i] + lp[1]);
             float right = Limit((*in[1])[i] + lp[0]);
             line[0][at] = left;
@@ -303,6 +313,7 @@ std::vector<Effect> g_effects;
 std::map<uint32_t, Buffer> g_x;  // X memory buffers by address, as the effects name them
 Reverb g_reverb;                 // the image's I3DL2 reverb, driven by SetI3DL2Listener
 int32_t g_reverb_index = -1;
+uint32_t g_sends_seen = 0;  // effect send bins (DSMIXBIN 11 up) the title has played into, each logged once
 
 uint32_t Word(const Effect& e, uint32_t i) { return R32(e.state + i * 4) & 0xFFFFFF; }
 
@@ -346,6 +357,17 @@ void RunMixer(const Effect& e, uint32_t n) {
     }
 }
 
+// XDK 4134's mixer: out = out + g * in0 + g * in1, saturating, the output always read; g is word 9 (word 8 holds the
+// same in every image seen)
+void RunMixer4134(const Effect& e, uint32_t n) {
+    constexpr uint32_t kGain = 9;
+    const Buffer& in0 = Pointer(e, 0);
+    const Buffer& in1 = Pointer(e, 1);
+    Buffer& out = Pointer(e, 2);
+    float g = Frac(Word(e, kGain));
+    for (uint32_t i = 0; i < n; i++) out[i] = Limit(out[i] + g * in0[i] + g * in1[i]);
+}
+
 // input and output pointers, then the five coefficients
 void RunFilter(Effect& e, uint32_t n) {
     constexpr uint32_t kCoefficients = 7;
@@ -385,7 +407,10 @@ void RunEffect(Effect& e, uint32_t index, uint32_t n) {
         case Kind::Reverb:
             if (int32_t(index) == g_reverb_index) RunReverb(e, n);
             break;
-        case Kind::Crosstalk: RunCrosstalk(e, n); break;
+        case Kind::Crosstalk:
+        case Kind::Crosstalk4134: RunCrosstalk(e, n); break;
+        case Kind::Mixer4134: RunMixer4134(e, n); break;
+        case Kind::Meter:
         case Kind::None: break;
     }
 }
@@ -397,9 +422,33 @@ const char* KindName(Kind k) {
         case Kind::Filter: return "filter";
         case Kind::Reverb: return "reverb";
         case Kind::Crosstalk: return "crosstalk";
+        case Kind::Crosstalk4134: return "crosstalk (4134)";
+        case Kind::Mixer4134: return "mixer (4134)";
+        case Kind::Meter: return "level meter";
         case Kind::None: break;
     }
     return "not reproduced";
+}
+
+// the first sound in each effect send bin past the I3DL2 reverb's, and the effects that read it: which of the image's
+// effects a title uses (GunValkyrie's chorus, flanger, modulation and echo, 10 to 13, are not reproduced)
+void NoteSends(const float* frame, uint32_t n) {
+    constexpr uint32_t kFirstSend = 11;
+    for (uint32_t b = kFirstSend; b < kBins; b++) {
+        if ((g_sends_seen >> b) & 1) continue;
+        bool sound = false;
+        for (uint32_t i = 0; i < n && !sound; i++) sound = frame[i * kBins + b] != 0;
+        if (!sound) continue;
+        g_sends_seen |= 1u << b;
+        std::string readers;
+        uint32_t at = kBinRead + b * kBinStride;
+        for (uint32_t k = 0; k < g_effects.size(); k++) {
+            bool reads = false;
+            for (uint32_t w = kFirstPointer; w < kFirstPointer + 8 && !reads; w++) reads = Word(g_effects[k], w) == at;
+            if (reads) readers += " " + std::to_string(k) + " (" + KindName(g_effects[k].kind) + ")";
+        }
+        LOGR("dsound: mix bin %u first played into, read by effect%s", b, readers.empty() ? "s: none" : readers.c_str());
+    }
 }
 
 uint32_t U32(const std::vector<uint8_t>& img, size_t at) {
@@ -415,6 +464,7 @@ void Load(const std::vector<uint8_t>& img, size_t table, const std::vector<uint3
     g_x.clear();
     g_reverb = Reverb();
     g_reverb_index = reverb;
+    g_sends_seen = 0;
     uint32_t count = uint32_t(states.size());
     size_t keys_at = table + 8 + count * kEntryBytes;
     if (keys_at + count * kKeyBytes > img.size()) return;
@@ -432,6 +482,8 @@ void Load(const std::vector<uint8_t>& img, size_t table, const std::vector<uint3
             std::vector<uint8_t> code(img.begin() + code_at, img.begin() + code_at + code_bytes);
             Decrypt(&keys[i * kKeyBytes], code.data(), code.size());
             e.kind = KindOf(CodeHash(code));
+            if (e.kind == Kind::Crosstalk4134)
+                for (auto& pair : e.crosstalk) pair.feed = Crosstalk::kFeed4134;
         }
         kinds += " " + std::to_string(i) + " " + KindName(e.kind) + ",";
         g_effects.push_back(e);
@@ -447,11 +499,14 @@ void Run(float* bins, uint32_t frames) {
     for (uint32_t start = 0; start < frames; start += kFrame) {
         uint32_t n = std::min(kFrame, frames - start);
         float* frame = bins + size_t(start) * kBins;
-        // the voice processor writes every bin fresh each frame
+        // the voice processor writes every bin fresh each frame; the temporary buffers between effects start silent
+        for (auto& [address, buffer] : g_x)
+            if (address < kBinRead || address >= kBinRead + kBins * kBinStride) buffer.fill(0.0f);
         for (uint32_t b = 0; b < kBins; b++) {
             Buffer& bin = At(kBinRead + b * kBinStride);
             for (uint32_t i = 0; i < n; i++) bin[i] = Limit(frame[i * kBins + b]);
         }
+        NoteSends(frame, n);
         for (uint32_t k = 0; k < g_effects.size(); k++) RunEffect(g_effects[k], k, n);
         for (uint32_t b = 0; b < kSpeakers; b++) {
             const Buffer& bin = At(kBinRead + b * kBinStride);

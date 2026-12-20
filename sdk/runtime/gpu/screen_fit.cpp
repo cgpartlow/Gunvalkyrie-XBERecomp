@@ -23,10 +23,11 @@ bool g_letterbox = false;  // ...and whether that one was a letterboxed cutscene
 
 }  // namespace
 
-bool WideProjection(float m00, float m11) {
+bool WideProjection(float m00, float m11, float w, float h) {
     float widen = app::WidenFactor();
-    if (widen <= 1.001f || !(std::fabs(m00) > 1e-6f)) return false;
-    return std::fabs(std::fabs(m11 / m00) - 4.0f / 3.0f * widen) < 0.01f * widen;
+    if (widen <= 1.001f || !(std::fabs(m00) > 1e-6f) || !(h > 0)) return false;
+    float want = w / h * widen;
+    return std::fabs(std::fabs(m11 / m00) - want) < 0.01f * want;
 }
 
 Scale ForDraw(const Draw& d, float w, float h) {
@@ -36,10 +37,10 @@ Scale ForDraw(const Draw& d, float w, float h) {
     if (!d.screen) {
         // the scene drawn into a target of the screen's shape for an effect is widened as on the screen: a vertex
         // program's 3D through the console's projection is squeezed to it. A reflection drawn into another target
-        // is read back through the console's projection (the water, by its own vertex program): the widened
-        // camera's draws into it are drawn through the console's again
+        // by the widened camera is kept as wide as the frame's 3D (drawn through the console's projection it held
+        // only the 4:3 middle, and water past the 4:3 edge reflected nothing); its reads are squeezed instead
         if (d.program && d.depth && d.wide_target) r.x = 1 / widen - 1;
-        else if (!d.program && !d.pretransformed && d.square_target && d.wide_projection) r.x = widen - 1;
+        else if (!d.program && !d.pretransformed && d.square_target && d.wide_projection) r.reflection = true;
         return r;
     }
     g_frame.drew = true;

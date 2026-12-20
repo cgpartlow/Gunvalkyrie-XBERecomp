@@ -65,6 +65,9 @@ public:
     virtual void SetReplay(bool) {}
     // the next draw's place in its frame, from 0
     virtual void SetDrawIndex(uint32_t) {}
+    // a frame is being captured (debug mode's F3): its interpolation notes are wanted (CaptureNote, into frame.txt)
+    virtual bool Capturing() const { return false; }
+    virtual void CaptureNote(const char*) {}
 
 private:
     uint32_t fence_ = 0;

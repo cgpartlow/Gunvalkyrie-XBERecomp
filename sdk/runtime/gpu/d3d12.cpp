@@ -420,6 +420,7 @@ struct DrawTextures {
     bool rt[4] = {};            // stage samples a render target
     float k[4] = {1, 1, 1, 1};  // Extension::Sample's k
     float wide[4] = {};         // host texels per console texel of a target read into a smaller one, 0 otherwise
+    float squeeze[4] = {};      // a target holding a widened reflection: 1 / WidenFactor, 0 otherwise
 };
 
 // what the last draw set on the command list, so the next one sets only what differs; anything else that sets them
@@ -610,7 +611,7 @@ private:
     void CaptureShader(const char* kind, uint64_t key, const std::string& src);
     void SetTextureViewsAndSamplers(const State& s, const Assembled& a, DrawTextures& stages, bool unit);
     uint32_t EnsureViewSet(const DrawTextures& stages);
-    uint32_t EnsureStageSamplers(const State& s, const DrawTextures& stages, bool clamp, bool fixed);
+    uint32_t EnsureStageSamplers(const State& s, const DrawTextures& stages, bool clamp, bool fixed, bool smooth);
     void SetViewportScissor(const State& s, GuestExtent size);
     void SetBlendFactorStencilRef(const State& s);
     void UpdateTargetUsed(uint32_t data);
@@ -771,6 +772,7 @@ private:
     Extension* ext_ = nullptr;
     // one frame capture: every draw in a text file, each target as the frame leaves it, the textures it read
     FILE* cap_ = nullptr;
+    uint32_t cap_between_ = 0;  // frames between frames saved (frame interpolation): between_1.bmp on
     std::filesystem::path cap_dir_;
     uint32_t cap_i_ = 0;
     uint32_t cap_rt_ = 0;
@@ -855,6 +857,10 @@ public:
     bool Replayable() const override { return recording_ && replay_ok_; }
     void SetReplay(bool on) override { replay_ = on; }
     void SetDrawIndex(uint32_t i) override { draw_index_ = i; }
+    bool Capturing() const override { return cap_ != nullptr; }
+    void CaptureNote(const char* line) override {
+        if (cap_) fprintf(cap_, "%s\n", line);
+    }
 
 private:
     // visibility tests: an occlusion query per counted draw, summed into report memory once the GPU is done
@@ -2038,6 +2044,7 @@ ID3D12Resource* D3D12Backend::BindTargetTexture(const State& s, int stage, const
         stages.wide[stage] = k;
         info.flags |= kTexWide;
     }
+    if (!t.depth && t.wide_reflection) stages.squeeze[stage] = 1.0f / app::WidenFactor();
     if (ext_) ext_->Sampled(d, &t, 0, info);
     sv.Format = t.depth ? kDepthRead : t.fmt;
     // the console reads the pixels it is about to overwrite: give the draw a copy
@@ -2300,14 +2307,21 @@ constexpr uint32_t kTexfAnisotropic = 3;
 constexpr uint32_t kTaddressWrap = 1;
 constexpr uint32_t kTaddressClamp = 3;
 
+// smooth: Settings::ui_bilinear on a screen space draw. A texture from the title's memory (its HUD, menus, text and
+// pictures, made for 640 x 480 and point filtered by most titles) is read bilinear; a render target keeps the title's
+// filter, as screen copies and glow passes read it texel for texel
 D3D12_SAMPLER_DESC StageSampler(const State& s, int i, const DrawTextures& stages, bool clamp, bool fixed,
-                                uint32_t aniso) {
+                                uint32_t aniso, bool smooth) {
     D3D12_SAMPLER_DESC sd = {};
     const auto& t = s.tss[size_t(i)];
     uint32_t mag = t[kTssMagFilter];
     uint32_t min = t[kTssMinFilter];
     uint32_t mip = t[kTssMipFilter];
     auto lin = [](uint32_t f) { return f >= kTexfLinear; };
+    if (smooth && !stages.rt[i] && !stages.info[i].shadow && stages.info[i].kind == kTex2D) {
+        mag = std::max<uint32_t>(mag, kTexfLinear);
+        min = std::max<uint32_t>(min, kTexfLinear);
+    }
     D3D12_FILTER_TYPE fmin = lin(min) ? D3D12_FILTER_TYPE_LINEAR : D3D12_FILTER_TYPE_POINT;
     D3D12_FILTER_TYPE fmag = lin(mag) ? D3D12_FILTER_TYPE_LINEAR : D3D12_FILTER_TYPE_POINT;
     D3D12_FILTER_TYPE fmip = mip == kTexfLinear ? D3D12_FILTER_TYPE_LINEAR : D3D12_FILTER_TYPE_POINT;
@@ -2342,13 +2356,14 @@ D3D12_SAMPLER_DESC StageSampler(const State& s, int i, const DrawTextures& stage
     return sd;
 }
 
-uint32_t D3D12Backend::EnsureStageSamplers(const State& s, const DrawTextures& stages, bool clamp, bool fixed) {
+uint32_t D3D12Backend::EnsureStageSamplers(const State& s, const DrawTextures& stages, bool clamp, bool fixed,
+                                           bool smooth) {
     D3D12_SAMPLER_DESC sd[4];
     uint32_t aniso = app::Get().aniso;
     // a vertex program's coordinates are the vertex's own only where it copies them (CopiedTexcoords)
     bool program = (s.vs_handle & 1) && s.vs && !s.vs->program.empty();
     uint32_t copied = clamp && program ? CopiedTexcoords(s.vs->program) : 0xF;
-    for (int i = 0; i < 4; i++) sd[i] = StageSampler(s, i, stages, clamp && (copied >> i & 1), fixed, aniso);
+    for (int i = 0; i < 4; i++) sd[i] = StageSampler(s, i, stages, clamp && (copied >> i & 1), fixed, aniso, smooth);
     uint64_t key = Hash(sd, sizeof(sd));
     auto it = samplers_.find(key);
     if (it != samplers_.end()) return it->second;
@@ -2610,6 +2625,9 @@ void D3D12Backend::FillTextureConstants(const State& s, const DrawShaders& sh, c
         TextureDesc d;
         if (s.textures[size_t(i)] && Describe(s.textures[size_t(i)], d)) FillTexelConstants(i, d, stages, c);
         if (stages.rt[i]) c.rtshift[i] = RenderTargetShift(s, sh);
+        // a widened reflection read by 3D (the water's program, through the console's projection), not by a pass
+        // over the screen
+        if (stages.rt[i] && (sh.prog || sh.fixed_transform)) c.wideread[i] = stages.squeeze[i];
         const auto& t = s.tss[size_t(i)];
         c.bump[i][0] = Bits(t[kTssBumpEnvMat00]);
         c.bump[i][1] = Bits(t[kTssBumpEnvMat01]);
@@ -2878,9 +2896,9 @@ void D3D12Backend::CaptureInputs(const State& s, const Assembled& a, const DrawC
 void D3D12Backend::CaptureDraw(const State& s, uint32_t prim, uint32_t count, const PsoKey& k, const DrawConstants& c,
                                const DrawTextures& stages) {
     fprintf(cap_,
-            "%04u draw rt %08X ds %08X prim %u count %u vs %08X ps %08X blend %u %X %X zen %u %X zwrite %u "
+            "%04u draw d%u rt %08X ds %08X prim %u count %u vs %08X ps %08X blend %u %X %X zen %u %X zwrite %u "
             "zbias %d %.2f cull %u cw %X c0 %.3f %.3f %.3f %.3f",
-            cap_i_++, s.rt.data, bound_ds_ ? s.zs.data : 0, prim, count, s.vs_handle, s.ps ? s.ps->handle : 0, k.blend,
+            cap_i_++, draw_index_, s.rt.data, bound_ds_ ? s.zs.data : 0, prim, count, s.vs_handle, s.ps ? s.ps->handle : 0, k.blend,
             k.src, k.dst, k.zen, k.zfunc, k.zwrite, k.zbias, k.zslope, k.cull, k.wmask, c.pc[0][0], c.pc[0][1],
             c.pc[0][2], c.pc[0][3]);
     // its fit to the wider frame (screen_fit.h), when it moves
@@ -2981,7 +2999,7 @@ void D3D12Backend::SetTextureViewsAndSamplers(const State& s, const Assembled& a
     if (views != binds_.views) cl_->SetGraphicsRootDescriptorTable(2, Gpu(srv_heap_.Get(), views, srv_inc_));
     binds_.views = views;
     bool fixed = !a.pretransformed && !((s.vs_handle & 1) && s.vs && !s.vs->program.empty());
-    uint32_t samplers = EnsureStageSamplers(s, stages, unit, fixed);
+    uint32_t samplers = EnsureStageSamplers(s, stages, unit, fixed, a.pretransformed && app::Get().ui_bilinear);
     if (samplers != binds_.samplers) cl_->SetGraphicsRootDescriptorTable(3, Gpu(smp_heap_.Get(), samplers, smp_inc_));
     binds_.samplers = samplers;
 }
@@ -3329,6 +3347,7 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     SurfaceSize(bound_rt_ ? s.rt : s.zs, size.w, size.h);
     DrawConstants c{};
     fit_ = play ? play->fit : FitDraw(s, a, stages, size);
+    if (fit_.reflection && bound_rt_) bound_rt_->wide_reflection = true;
     UploadConstants(s, sh, k, stages, size, c);
     if (ext_) binds_ = {};
 
@@ -3409,7 +3428,7 @@ fit::Scale D3D12Backend::FitDraw(const State& s, const Assembled& a, const DrawT
         d.wide_target = shape43;
         d.square_target = !shape43;
         const auto& m = s.transforms[3];  // the projection
-        d.wide_projection = !d.program && !a.pretransformed && fit::WideProjection(m[0], m[5]);
+        d.wide_projection = !d.program && !a.pretransformed && fit::WideProjection(m[0], m[5], float(size.w), float(size.h));
         return fit::ForDraw(d, float(size.w), float(size.h));
     }
     if (!d.screen) return {};
@@ -3458,6 +3477,7 @@ D3D12_RECT ScaledRect(const Target& t, int x0, int y0, int x1, int y1) {
 
 // rs: the rects buffer, reused across targets
 void D3D12Backend::ClearTarget(Target& t, const State& s, const ClearArgs& c, std::vector<D3D12_RECT>& rs) {
+    t.wide_reflection = false;  // drawn again, by whatever draws it next
     rs.clear();
     if (c.count && c.rects) {
         for (uint32_t i = 0; i < c.count; i++) {
@@ -3798,9 +3818,16 @@ void D3D12Backend::StartCapture() {
     snprintf(stamp, sizeof(stamp), "%02u%02u%02u", tm.wHour, tm.wMinute, tm.wSecond);
     std::error_code ec;
     cap_dir_ = std::filesystem::weakly_canonical(app::ExeDir() / diag::CaptureDir() / stamp, ec);
+    // more than one a second (debug mode's automatic captures): HHMMSS_2 on
+    for (int n = 2; std::filesystem::exists(cap_dir_, ec) && n < 100; n++) {
+        char again[40];
+        snprintf(again, sizeof(again), "%s_%d", stamp, n);
+        cap_dir_ = std::filesystem::weakly_canonical(app::ExeDir() / diag::CaptureDir() / again, ec);
+    }
     std::filesystem::create_directories(cap_dir_, ec);
     cap_ = _wfopen((cap_dir_ / "frame.txt").c_str(), L"w");
     cap_i_ = cap_rt_ = 0;
+    cap_between_ = 0;
     cap_seen_.clear();
     cap_sh_.clear();
 }
@@ -3961,12 +3988,20 @@ void LogPerf() {
 
 void D3D12Backend::Present(const Surface& front) {
     PerfScope perf_present{g_perf.present};
-    // a frame between frames (frame interpolation) neither ends a capture nor starts one
+    // a frame between frames (frame interpolation) neither ends a capture nor starts one; those of the captured
+    // frame are saved as between_1.bmp on, from the frame before (before.bmp) toward it (final.bmp)
+    constexpr uint32_t kCapBetweens = 8;
     if (replay_) {
+        if (cap_ && cap_between_ < kCapBetweens) {
+            char name[24];
+            snprintf(name, sizeof(name), "between_%u", ++cap_between_);
+            if (Target* f = FindTarget(front, false)) CapSave(*f, name);
+        }
     } else if (cap_) {
         FinishCapture(front);
     } else if (g_capture.exchange(false) && CaptureOn()) {
         StartCapture();
+        if (Target* f = FindTarget(front, false)) CapSave(*f, "before");
     }
     ResizeSwap();
     Target* t = EnsureTarget(front, false);

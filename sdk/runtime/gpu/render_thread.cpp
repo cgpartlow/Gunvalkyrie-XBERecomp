@@ -14,7 +14,8 @@
 // frame draws those that fall in it, at that fraction of the way (at 90 against the game's 60: 2/3, then 1/3 and 1,
 // then 2/3 ...; at 120: 1/2 and 1 every frame, as before). The backend draws them from what it kept of the first time
 // (Backend::SetReplay), and only draws, clears and copies run again. Screen space draws (the HUD), draws with no
-// match (new things, particles made afresh each frame) and a jump (a camera cut, a teleport) are drawn as they are.
+// match (new things, particles made afresh each frame) and a jump (a camera cut, a teleport, a part spun round) are
+// drawn as they are.
 // With vsync at the monitor's refresh rate the presents pace them; otherwise (no vsync, or a rate under the refresh
 // rate) they are spread 1/R of a second apart, the display clock catching up when a game frame comes late.
 #ifndef WIN32_LEAN_AND_MEAN
@@ -36,6 +37,7 @@
 #include <deque>
 #include <mutex>
 #include <thread>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -608,23 +610,130 @@ private:
         return turn > 1.2f || std::sqrt(d) > 0.5f * std::sqrt(len) + 200.0f;
     }
 
-    // each draw's match in the frame before: the same key, the same time it comes in its frame
+    // a vertex program's constants changed too much in a frame to be the same thing moving: the x, y and z of a
+    // register (a row of a matrix, mostly; its w the move, drawn part way as it is) turned more than about 35
+    // degrees, or grew or shrank more than 2.5 times. Drawn part way, a matrix that spun round (a part flipping
+    // over, a different thing with the same key) shrinks to nothing on the way, and one with the projection in it
+    // sends its vertices off to the edges of the screen
+    static bool ProgramJump(const std::array<float, 4>* a, const std::array<float, 4>* b, size_t n) {
+        constexpr float kCos = 0.82f;  // cos 35
+        auto len = [](const std::array<float, 4>& v) { return v[0] * v[0] + v[1] * v[1] + v[2] * v[2]; };
+        for (size_t i = 0; i < n; i++) {
+            if (std::memcmp(a[i].data(), b[i].data(), 3 * sizeof(float)) == 0) continue;
+            float la = len(a[i]), lb = len(b[i]);
+            float hi = std::max(la, lb), lo = std::min(la, lb);
+            if (hi < 1e-10f) continue;  // next to nothing both times
+            if (lo < hi * (1.0f / 6.25f)) return true;  // 2.5 times
+            float dot = a[i][0] * b[i][0] + a[i][1] * b[i][1] + a[i][2] * b[i][2];
+            if (dot < kCos * std::sqrt(la * lb)) return true;  // turned
+        }
+        return false;
+    }
+
+    // how far apart two of a key's draws are: their world matrices, or a vertex program's constants
+    float Apart(uint32_t i, uint32_t j) const {
+        const auto& now = recs_[i];
+        const auto& was = prev_recs_[j];
+        float d = 0;
+        if (now.program) {
+            const float* a = vsc_pool_[now.vsc].data();
+            const float* b = prev_vsc_pool_[was.vsc].data();
+            for (size_t k = 0; k < kVsc * 4; k++) d += (a[k] - b[k]) * (a[k] - b[k]);
+        } else {
+            for (int k = 0; k < 16; k++) d += (now.m[2][k] - was.m[2][k]) * (now.m[2][k] - was.m[2][k]);
+        }
+        return d;
+    }
+
+    // each draw's match in the frame before: the same key; of a key drawn more than once (the same model in many
+    // places, particles), the nearest not taken, of those about the same time in the frame (a thing that came or
+    // went moves the rest one on, and matched in order each would be drawn part way to its neighbour). Then none if
+    // it jumped
     void Match() {
         prev_by_key_.clear();
         for (uint32_t i = 0; i < prev_recs_.size(); i++) prev_by_key_[prev_recs_[i].key].push_back(i);
         taken_.clear();
+        used_.assign(prev_recs_.size(), 0);
         match_.assign(recs_.size(), -1);
+        const bool notes = inner_->Capturing();
+        if (notes) why_.assign(recs_.size(), Why{});
         for (uint32_t i = 0; i < recs_.size(); i++) {
             const Rec& now = recs_[i];
             if (!now.moves) continue;
             auto it = prev_by_key_.find(now.key);
             if (it == prev_by_key_.end()) continue;
-            uint32_t& n = taken_[now.key];
-            if (n >= it->second.size()) continue;
-            const Rec& was = prev_recs_[it->second[n++]];
+            if (notes) why_[i].candidates = uint32_t(it->second.size());
+            const std::vector<uint32_t>& list = it->second;
+            uint32_t n = taken_[now.key]++;  // its time in the frame
+            int32_t best = -1;
+            if (list.size() == 1) {
+                if (!used_[list[0]]) best = int32_t(list[0]);
+            } else {
+                constexpr uint32_t kNear = 16;
+                uint32_t from = n > kNear ? n - kNear : 0, to = std::min<uint32_t>(uint32_t(list.size()), n + kNear + 1);
+                float bestd = 0, second = -1;
+                for (uint32_t k = from; k < to; k++) {
+                    uint32_t j = list[k];
+                    if (used_[j] || prev_recs_[j].program != now.program) continue;
+                    float d = Apart(i, j);
+                    if (best < 0 || d < bestd) {
+                        second = best < 0 ? second : bestd;
+                        best = int32_t(j);
+                        bestd = d;
+                    } else if (second < 0 || d < second) {
+                        second = d;
+                    }
+                }
+                if (notes) {
+                    why_[i].nth = n;
+                    why_[i].bestd = bestd;
+                    why_[i].second = second;
+                }
+            }
+            if (best < 0) continue;
+            used_[size_t(best)] = 1;
+            if (notes) why_[i].was = best;
+            const Rec& was = prev_recs_[size_t(best)];
             if (!was.moves || was.program != now.program) continue;
-            if (Jump(now.m[2], was.m[2]) || Jump(now.m[0], was.m[0])) continue;
-            match_[i] = int32_t(it->second[n - 1]);
+            if (Jump(now.m[2], was.m[2]) || Jump(now.m[0], was.m[0])) {
+                if (notes) why_[i].jump = 1;
+                continue;
+            }
+            if (now.program && ProgramJump(&vsc_pool_[now.vsc], &prev_vsc_pool_[was.vsc], kVsc)) {
+                if (notes) why_[i].jump = 2;
+                continue;
+            }
+            match_[i] = best;
+        }
+        if (notes) NoteMatches();
+    }
+
+    // a captured frame's matches into its frame.txt (debug mode's F3), each draw (d, its place in the frame, as the
+    // draws there) drawn part way from: the frame before's draw it matched, of how many with its key, its time among
+    // them (n), how far apart (Apart) it and the next nearest were; or as it is, and why
+    void NoteMatches() {
+        inner_->CaptureNote("interpolation: each draw part way from the frame before's (frame interpolation)");
+        char line[192];
+        for (uint32_t i = 0; i < recs_.size(); i++) {
+            const Rec& r = recs_[i];
+            const Why& w = why_[i];
+            if (!r.moves) {
+                std::snprintf(line, sizeof(line), "  d%u screen space, as it is", i);
+            } else if (!w.candidates) {
+                std::snprintf(line, sizeof(line), "  d%u new (key not in the frame before), as it is", i);
+            } else if (w.was < 0) {
+                std::snprintf(line, sizeof(line), "  d%u none left of %u, as it is", i, w.candidates);
+            } else if (w.candidates == 1) {
+                std::snprintf(line, sizeof(line), "  d%u from d%d%s%s%s", i, w.was, r.program ? " program" : "",
+                              w.jump == 1 ? ", jumped: as it is" : w.jump == 2 ? ", program jumped: as it is" : "",
+                              match_[i] < 0 && !w.jump ? ", as it is" : "");
+            } else {
+                std::snprintf(line, sizeof(line), "  d%u from d%d of %u%s n %u apart %.4g next %.4g%s%s", i, w.was,
+                              w.candidates, r.program ? " program" : "", w.nth, w.bestd, w.second,
+                              w.jump == 1 ? ", jumped: as it is" : w.jump == 2 ? ", program jumped: as it is" : "",
+                              match_[i] < 0 && !w.jump ? ", as it is" : "");
+            }
+            inner_->CaptureNote(line);
         }
     }
 
@@ -645,10 +754,13 @@ private:
         auto frame_time = std::chrono::nanoseconds(1000000000ull / std::max<uint32_t>(hz, 1));
         auto now = Clock::now();
         if (next_show_ < now - frame_time) next_show_ = now;  // late (a slow game frame, or the start): from now
+        // a captured frame keeps its frames between (debug mode's F3 saves them): the capture's own slowness has the
+        // title waiting
+        const bool capturing = inner_->Capturing();
         inner_->SetReplay(true);
         for (size_t j = 0; j < ticks_.size(); j++) {
             bool last = j + 1 == ticks_.size();
-            if (!last && title_waiting_) continue;  // the title waits on the GPU: on to the frame's last
+            if (!last && title_waiting_ && !capturing) continue;  // the title waits on the GPU: on to the frame's last
             if (paced) {
                 while (Clock::now() + std::chrono::milliseconds(2) < next_show_) std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 while (Clock::now() < next_show_) std::this_thread::yield();
@@ -685,6 +797,54 @@ private:
         for (size_t i = 0; i < n; i++) out[i] = was[i] + (now[i] - was[i]) * alpha;
     }
 
+    // the x, y and z of a vector drawn part way keep their length: its length goes from the one before to the one
+    // now, its direction turns between. A straight line between two directions is shorter in the middle, so a turning
+    // thing drawn part way with the lerp alone shrinks toward its axis (a ring spinning round the tunnel, 20 degrees a
+    // frame, 1.5% smaller between frames: its edge seen twice at the edges of the screen)
+    static void KeepLength(float* out, const float* was, const float* now, float alpha) {
+        float la = std::sqrt(was[0] * was[0] + was[1] * was[1] + was[2] * was[2]);
+        float lb = std::sqrt(now[0] * now[0] + now[1] * now[1] + now[2] * now[2]);
+        float l = std::sqrt(out[0] * out[0] + out[1] * out[1] + out[2] * out[2]);
+        if (la < 1e-6f || lb < 1e-6f || l < 1e-6f) return;
+        float k = (la + (lb - la) * alpha) / l;
+        out[0] *= k;
+        out[1] *= k;
+        out[2] *= k;
+    }
+
+    // a world or view matrix part way: its first three rows (the axes, turned and scaled) keep their lengths, the
+    // fourth (the move) is the lerp
+    static void LerpMatrix(float* out, const float* was, const float* now, float alpha) {
+        Lerp(out, was, now, 16, alpha);
+        for (int r = 0; r < 3; r++) KeepLength(out + r * 4, was + r * 4, now + r * 4, alpha);
+    }
+
+    // a vertex program's constants part way: each register's x, y and z keep their length (a matrix's rows, mostly,
+    // each with its move in w). Registers that turned or grew too much never get here (ProgramJump)
+    // A vertex program's constants part way, except the viewport's (c-38 scale, c-37 offset, which the D3D runtime
+    // keeps for the render target): those are the frame's own, since they belong to the target and not to anything
+    // moving. GunValkyrie draws the scene into a 512 x 384 target while boosting (for its heat haze) and straight onto
+    // the 640 x 480 screen otherwise, so the frame shown between the first boosting frame and the one before it got a
+    // viewport half way between the two: the whole scene moved about 20 pixels and shrank (captures 183849 and 183956,
+    // "apart 1.28e+04" for every program draw: 64^2 + 48^2 in each of the two registers). Only when the registers
+    // hold this draw's viewport, so a title using them for its own constants (D3DSCM_NORESERVEDCONSTANTS) still lerps
+    static constexpr size_t kViewportScale = 58, kViewportOffset = 59;  // c-38, c-37
+    static bool HoldsViewport(const float* c, const Viewport& v) {
+        const float* scale = c + kViewportScale * 4;
+        return scale[0] == float(v.w) * 0.5f && scale[1] == -float(v.h) * 0.5f;
+    }
+    static void LerpConstants(float* out, const float* was, const float* now, size_t regs, float alpha, bool viewport) {
+        Lerp(out, was, now, regs * 4, alpha);
+        for (size_t r = 0; r < regs; r++) {
+            if (viewport && (r == kViewportScale || r == kViewportOffset)) {
+                std::memcpy(out + r * 4, now + r * 4, 4 * sizeof(float));
+                continue;
+            }
+            if (std::memcmp(was + r * 4, now + r * 4, 3 * sizeof(float)) == 0) continue;
+            KeepLength(out + r * 4, was + r * 4, now + r * 4, alpha);
+        }
+    }
+
     void ReplayDraw(const Cmd& c, const uint8_t* data, uint32_t di, float alpha) {
         inner_->SetDrawIndex(di);
         const uint8_t* indices = c.d ? data : nullptr;
@@ -696,13 +856,15 @@ private:
         const Rec& now = recs_[di];
         const Rec& was = prev_recs_[size_t(m)];
         std::array<float, 16> keep[3] = {state_.transforms[kView], state_.transforms[kProjection], state_.transforms[kWorld]};
-        Lerp(state_.transforms[kView].data(), was.m[0], now.m[0], 16, alpha);
+        LerpMatrix(state_.transforms[kView].data(), was.m[0], now.m[0], alpha);
         Lerp(state_.transforms[kProjection].data(), was.m[1], now.m[1], 16, alpha);
-        Lerp(state_.transforms[kWorld].data(), was.m[2], now.m[2], 16, alpha);
+        LerpMatrix(state_.transforms[kWorld].data(), was.m[2], now.m[2], alpha);
         bool program = now.program && was.program;
         if (program) {
             vsc_keep_ = state_.vsc;
-            Lerp(state_.vsc[0].data(), prev_vsc_pool_[was.vsc].data(), vsc_pool_[now.vsc].data(), state_.vsc.size() * 4, alpha);
+            const float* to = vsc_pool_[now.vsc].data();
+            LerpConstants(state_.vsc[0].data(), prev_vsc_pool_[was.vsc].data(), to, state_.vsc.size(), alpha,
+                          HoldsViewport(to, state_.viewport));
         }
         inner_->Draw(state_, c.a, c.b, c.c, indices);
         state_.transforms[kView] = keep[0];
@@ -712,6 +874,7 @@ private:
     }
 
     static constexpr uint32_t kMaxMultiple = 8;
+    static constexpr size_t kVsc = std::tuple_size_v<decltype(State::vsc)>;  // a vertex program's constants
     static constexpr size_t kView = 2, kProjection = 3, kWorld = 256;  // D3DTS_*
     struct Rec {
         uint64_t key = 0;
@@ -729,7 +892,15 @@ private:
     std::vector<std::array<float, 4>> vsc_pool_, prev_vsc_pool_;
     std::unordered_map<uint64_t, std::vector<uint32_t>> prev_by_key_;
     std::unordered_map<uint64_t, uint32_t> taken_;
+    std::vector<uint8_t> used_;
     std::vector<int32_t> match_;
+    struct Why {  // a captured frame's match notes (NoteMatches)
+        uint32_t candidates = 0, nth = 0;
+        int32_t was = -1;
+        float bestd = 0, second = -1;
+        uint8_t jump = 0;
+    };
+    std::vector<Why> why_;
     std::array<std::array<float, 4>, 192> vsc_keep_;
     std::atomic<bool> title_waiting_{false};
     double phase_ = 0, step_ = 0;    // the next display frame, as a fraction of the next game frame; LogicStep()

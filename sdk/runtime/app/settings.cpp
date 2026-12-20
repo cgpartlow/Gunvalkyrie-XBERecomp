@@ -60,9 +60,11 @@ void Load() {
     if (s.msaa != 2 && s.msaa != 4 && s.msaa != 8) s.msaa = 1;
     s.custom_textures = t["custom_textures"].value_or(s.custom_textures);
     s.generated_textures = t["generated_textures"].value_or(s.generated_textures);
+    s.ui_bilinear = t["ui_filter"].value_or(std::string(s.ui_bilinear ? "bilinear" : "original")) == "bilinear";
     s.dump_textures = t["dump_textures"].value_or(s.dump_textures);
     s.texture_dump_format = std::min(t["texture_dump_format"].value_or(s.texture_dump_format), 1u);
     s.join_ip = t["join_ip"].value_or(s.join_ip);
+    s.game_path = t["game_path"].value_or(s.game_path);
     s.audio_output = std::min(t["audio_output"].value_or(s.audio_output), audio::kOutputMono);
     std::string aspect = t["aspect_ratio"].value_or(std::string(kAspects[s.aspect]));
     for (uint32_t i = 0; i < 3; i++)
@@ -95,9 +97,11 @@ toml::table Table() {
                   {"msaa", int64_t(s.msaa)},
                   {"custom_textures", s.custom_textures},
                   {"generated_textures", s.generated_textures},
+                  {"ui_filter", s.ui_bilinear ? "bilinear" : "original"},
                   {"dump_textures", s.dump_textures},
                   {"texture_dump_format", int64_t(s.texture_dump_format)},
                   {"join_ip", s.join_ip},
+                  {"game_path", s.game_path},
                   {"audio_output", int64_t(s.audio_output)},
                   {"aspect_ratio", kAspects[std::min(s.aspect, kAspect16x9)]},
                   {"ultrawide", s.ultrawide},

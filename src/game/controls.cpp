@@ -47,12 +47,24 @@
 // it went, so the rest of the move goes that way too; so does a strafe's when the stick is let go.
 // Only in play (a HUD part drew in the last 3 frames, and the in-game menu did not): menus, cutscenes and the in-game
 // menu get the pad as it is, and after a while out of play the held position starts again from the middle.
+// Walking ahead with modern controls, the character turns to where the view looks (FaceAhead): the held position
+// across comes back to the middle as the facing turns by as much, so the view stays where it is.
+//
+// The keyboard and mouse (common/pc_controls.h) play with modern controls' ways whatever CONTROLS says, the left
+// stick strafing, while they were used last (g_mouse_aim). The mouse looks like a PC shooter's:
+// - Across it turns the character at once (StrafeBefore turns the yaw and the view's yaw with it, TurnBy), by MOUSE
+//   SENSITIVITY times 0.005 degrees a count of its movement.
+// - Up and down it moves the held position up and down at once (ModernPad), INVERT MOUSE Y turning it over.
+// - The game's chase camera swings round after where the player looks over a third of a second, and its sight moves
+//   after the view: while the mouse looks the camera is put there at once (CameraSet) and the sight with it
+//   (CameraTurn), so the view follows the mouse without a lag.
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
-
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 
 #include "core/input.h"
 #include "core/log.h"
@@ -69,6 +81,35 @@ long GameFrame();                     // hud.cpp
 long FramesSinceHud();
 long FramesSinceMenu();
 
+uint32_t g_mouse_sensitivity = 10;  // settings file: mouse_sensitivity, 1 to 40, 0.005 degrees a count each
+bool g_invert_mouse_y = false;      // settings file: invert_mouse_y
+std::atomic<bool> g_mouse_aim{false};  // pc_controls.cpp: the keyboard and mouse are being played with
+
+namespace {
+std::mutex g_mouse_lock;
+float g_mouse_dx = 0, g_mouse_dy = 0;  // counts not yet taken, right and down
+}  // namespace
+
+// pc_controls.cpp, from the window's raw mouse input
+void AddMouseLook(float dx, float dy) {
+    std::lock_guard<std::mutex> l(g_mouse_lock);
+    g_mouse_dx += dx;
+    g_mouse_dy += dy;
+}
+// the degrees the mouse turned the view across (right positive) or up and down (down positive) since last taken
+float TakeMouse(bool across) {
+    std::lock_guard<std::mutex> l(g_mouse_lock);
+    float& d = across ? g_mouse_dx : g_mouse_dy;
+    float deg = d * 0.005f * float(std::clamp<uint32_t>(g_mouse_sensitivity, 1, 40));
+    d = 0;
+    return deg;
+}
+// modern controls' ways, which the keyboard and mouse always play with
+bool Modern() { return g_modern_controls || g_mouse_aim; }
+bool LeftStrafe() { return g_left_strafe || g_mouse_aim; }
+// in play: a HUD part drew in the last 3 frames, and the in-game menu did not
+bool InPlay() { return FramesSinceHud() <= 3 && FramesSinceMenu() > 3; }
+
 namespace {
 
 constexpr uint16_t kLeftThumb = 0x40, kRightThumb = 0x80;  // input::Pad::buttons
@@ -78,8 +119,16 @@ constexpr float kRate = 1.5f;           // full ranges a second at full tilt, se
 constexpr float kGameDeadZone = 0.23f;  // the game's own, per axis, of the stick's travel
 constexpr float kEdge = 0.2f;           // of the held position's travel to either side, where turning eases in
 constexpr float kTurn = 1.0f;           // the turn at the edge at full outward tilt, as the left stick across
+constexpr float kMouseUp = 1.0f;        // the held position up and down for the mouse moved down
 
 constexpr float kMoveDeadZone = 0.2f;  // the left stick's, round the middle, when it strafes
+
+// The game's view off the facing for the right stick across, in 65536ths of a turn (the body's +0x94, measured in the
+// harness): 0.31806 a step of the stick past 7676 (its dead zone), at most 7281 (40 degrees). Through ToGame that is
+// 8024.8 a unit of the held position less 44.5, so the held position for a turn is its inverse
+constexpr float kViewPerHeld = 8024.8f, kViewDeadZone = 44.5f, kViewMost = 7281.0f;
+// and up and down (+0x90, from -500 at rest): 16368 a unit of the held position, at most 14563 (80 degrees) either way
+constexpr float kPitchDegrees = 16368.0f * 360.0f / 65536.0f;  // degrees a unit of the held position
 
 // the left stick's direction for StrafeMove, in the view's frame: x to its right, y ahead
 struct Strafe {
@@ -107,6 +156,28 @@ struct Held {
     long frame = -1;     // the game frame it was last moved in
 };
 Held g_held[4];
+}  // namespace
+// FaceAhead's turns of the facing not yet taken off a pad's held position across, in held units: the game's thread
+// adds them, ModernPad takes them off at its next read, so the stick's own pushes in between are kept (set outright,
+// the held position lost every push the right stick made while walking ahead, and the view hardly turned)
+std::atomic<float> g_shift[4];
+// FaceAhead (below): the view turned back toward the facing by `units` (65536ths of a turn), as the facing turned
+void ShiftHeldX(int port, float units) {
+    if (port < 0 || port >= 4) return;
+    float d = units / kViewPerHeld;
+    float was = g_shift[port].load();
+    while (!g_shift[port].compare_exchange_weak(was, was + d)) {}
+}
+// the view's yaw off the facing (65536ths of a turn) the pad's held position across is about to give the game: the
+// held position as ModernPad last made it, less the turns it has not taken yet
+float HeldView(int port) {
+    if (port < 0 || port >= 4) return 0;
+    float h = g_held[port].x, d = g_shift[port].load();
+    if (h * (h - d) <= 0) return 0;  // the shift reaches the middle
+    h -= d;
+    return std::copysign(std::clamp(std::fabs(h) * kViewPerHeld - kViewDeadZone, 0.0f, kViewMost), h);
+}
+namespace {
 
 float Axis(int16_t v) { return std::clamp(float(v) / 32767.0f, -1.0f, 1.0f); }
 int16_t Raw(float v) { return int16_t(std::lround(std::clamp(v, -1.0f, 1.0f) * 32767.0f)); }
@@ -164,12 +235,19 @@ void ModernPad(int port, input::Pad& pad) {
     float dt = h.frame >= 0 ? float(std::clamp(frame - h.frame, 0L, 6L)) / 60.0f : 0.0f;
     h.frame = frame;
     long since = FramesSinceHud();
+    // FaceAhead's turns since the last read: the held position across back toward the middle by as much, never past it
+    float shift = g_shift[port].exchange(0.0f);
+    if (shift != 0) h.x = h.x * (h.x - shift) <= 0 ? 0.0f : h.x - shift;
     if (since > 300) h.x = h.y = 0;  // out of play for a while (a stage ended): from the middle again
     bool click = pad.connected && (pad.buttons & kLeftThumb);
     bool clicked = click && !g_click[port];
     g_click[port] = click;
-    if (!g_modern_controls || !pad.connected || since > 3 || FramesSinceMenu() <= 3) {
+    if (!Modern() || !pad.connected || since > 3 || FramesSinceMenu() <= 3) {
         if (g_strafe.port == port) g_strafe.port = -1;
+        if (port == 0) {  // out of play: the mouse's moves are not kept for later
+            TakeMouse(false);
+            TakeMouse(true);
+        }
         return;
     }
     // the left stick clicked (a boost move to come): the character turns to the view (StrafeBefore), so the held
@@ -178,7 +256,7 @@ void ModernPad(int port, input::Pad& pad) {
         g_snap = frame;
         h.x = 0;
     }
-    bool strafe = g_left_strafe && !(pad.buttons & kLeftThumb);
+    bool strafe = LeftStrafe() && !(pad.buttons & kLeftThumb);
     if (!strafe && g_strafe.port == port) g_strafe.port = -1;
     // the right stick's click: a quick turn, the stick's direction as the console reads it
     if (pad.buttons & kRightThumb) {
@@ -200,6 +278,14 @@ void ModernPad(int port, input::Pad& pad) {
         if (px * h.x > 0 && !(pad.buttons & kLeftThumb)) {
             float edge = std::clamp((std::fabs(h.x) - (1.0f - kEdge)) / kEdge, 0.0f, 1.0f);
             turn = px * edge * edge * (3 - 2 * edge) * kTurn;
+        }
+    }
+    // the mouse up and down (controller 1, the keyboard and mouse's): the held position up and down, at once
+    if (port == 0) {
+        float deg = TakeMouse(false);
+        if (deg != 0) {
+            if (g_invert_mouse_y) deg = -deg;
+            h.y = std::clamp(h.y + deg / kPitchDegrees * kMouseUp, -1.0f, 1.0f);
         }
     }
     pad.rx = Raw(ToGame(h.x));
@@ -305,7 +391,134 @@ void TurnToView(uint32_t body, float cx, float cz) {
     W32F(body + 0x20, float(std::sin(a)));
     W32F(body + 0x28, float(std::cos(a)));
 }
+
+// the facing turned by `turn` (65536ths of a turn, right positive): the yaw (+0x44), +0x54 (the yaw less the stage's
+// starting one) and the facing made from it; with `view`, the view's yaw (+0x84) and +0x94 (it less the starting yaw)
+// too, so the view turns with it
+void TurnBy(uint32_t body, int32_t turn, bool view) {
+    if (turn == 0) return;
+    constexpr double kUnits = 32768.0 / 3.14159265358979323846;
+    int32_t yaw = int32_t(kernel::R32(body + 0x44)) + turn;
+    kernel::W32(body + 0x44, uint32_t(yaw));
+    kernel::W32(body + 0x54, kernel::R32(body + 0x54) + uint32_t(turn));
+    if (view) {
+        kernel::W32(body + 0x84, kernel::R32(body + 0x84) + uint32_t(turn));
+        kernel::W32(body + 0x94, kernel::R32(body + 0x94) + uint32_t(turn));
+    }
+    double a = double(yaw) / kUnits;
+    W32F(body + 0x20, float(std::sin(a)));
+    W32F(body + 0x28, float(std::cos(a)));
+}
+
+constexpr float kUnitsPerDegree = 65536.0f / 360.0f;
+
+// the player's camera (the object at 0x269E4's edi, its body at +8), CameraTurn keeps it: its +0x4FC is the right
+// stick across as the game has read it, -1 to 1, which turns the view's yaw (+0x84) off the facing by 7281 (40
+// degrees) at 1 each frame (0x1E4D0)
+uint32_t g_camera = 0;
+constexpr float kViewMostUnits = 7281.0f;  // kViewMost
+
+// Walking ahead, the character turns to where the view looks (with modern controls): the view's yaw is the facing's
+// turned by the right stick's held position across, and the facing turns toward it while the held position comes
+// back by as much (ShiftHeldX), so the view stays where it is; the right stick's own pushes go on turning the view
+// meanwhile. A little each frame, more the further off it is and the harder the left stick is pushed: 40 degrees in
+// about half a second. The game has the stick a frame or two late, so until it has caught up, the stick as it has it
+// (the controller's +0x6C, and the camera's +0x4FC from it) is put where the held position now is each frame (its
+// pushes included, HeldView), with the view's yaw from it (HoldStick)
+struct Face {
+    int port = -1;    // the pad walking ahead
+    long until = -1;  // the last game frame the stick is put there
+};
+Face g_face;
+
+void HoldStick(uint32_t body, uint32_t ctrl) {
+    uint32_t cam = g_camera;
+    if (gv::GameFrame() > g_face.until || !cam || !mem::IsCommitted(cam + 0x504) || kernel::R32(cam + 8) != body)
+        return;
+    float view = gv::HeldView(g_face.port);
+    W32F(cam + 0x4FC, view / kViewMostUnits);
+    if (mem::IsCommitted(ctrl + 0x70)) W32F(ctrl + 0x6C, view / kViewMostUnits);
+    int32_t units = int32_t(std::lround(view));
+    kernel::W32(body + 0x84, kernel::R32(body + 0x44) + uint32_t(units));
+    kernel::W32(body + 0x94, kernel::R32(body + 0x54) + uint32_t(units));
+}
+
+void FaceAhead(uint32_t body, uint32_t ctrl, uint32_t handler) {
+    const gv::Strafe& s = gv::g_strafe;
+    if (handler != kWalk || s.port < 0 || gv::GameFrame() - s.frame > 2) return;
+    if (s.y < 0.866f || s.push < 0.25f) return;  // ahead, within 30 degrees, and pushed a quarter of the way
+    uint32_t cam = g_camera;
+    if (!cam || !mem::IsCommitted(cam + 0x504) || kernel::R32(cam + 8) != body || kernel::R32(cam + 0x570)) return;
+    // the view off the facing as the held position now has it, the right stick's latest pushes in it
+    float off = gv::HeldView(s.port), a = std::fabs(off);
+    if (!(a >= 1.0f && a <= kViewMostUnits + 1.0f)) return;
+    float step = std::min(a, s.push * (90.0f + 0.06f * a));
+    int32_t turn = int32_t(std::lround(std::copysign(step, off)));
+    TurnBy(body, turn, false);
+    gv::ShiftHeldX(s.port, float(turn));
+    g_face = {s.port, gv::GameFrame() + 4};
+}
 }  // namespace
+
+// at 0xC3090, the renderer's camera set from an eye and a point just ahead of it (the first two arguments), by the
+// chase camera, which swings round after where the player looks (the body's +0x60, at once) over a third of a second.
+// While the mouse looks, the camera is swung there at once: round the point on its line of sight nearest the player's
+// head (the body's +0xE0), at the same distance, so the player stays where it was on screen. Only for the chase
+// camera: its eye near the head
+void CameraSet(X86Context& ctx, uint8_t*) {
+    if (!gv::g_mouse_aim || gv::FramesSinceHud() > 3) return;
+    uint32_t body = kernel::R32(kPlayer);
+    if (!body || !mem::IsCommitted(body + 0xEC)) return;
+    uint32_t eye = kernel::R32(ctx.esp + 4), at = kernel::R32(ctx.esp + 8);
+    if (!eye || !at || !mem::IsCommitted(eye + 12) || !mem::IsCommitted(at + 12)) return;
+    float e[3], f[3], g[3], h[3];
+    float fl = 0, gl = 0;
+    for (uint32_t i = 0; i < 3; i++) {
+        e[i] = F32(eye + i * 4);
+        f[i] = F32(at + i * 4) - e[i];
+        g[i] = F32(body + 0x60 + i * 4);
+        h[i] = F32(body + 0xE0 + i * 4) - e[i];
+        fl += f[i] * f[i];
+        gl += g[i] * g[i];
+    }
+    fl = std::sqrt(fl);
+    gl = std::sqrt(gl);
+    if (!(fl > 1e-3f && fl < 1e4f) || !(gl > 0.5f && gl < 2.0f)) return;
+    float along = (h[0] * f[0] + h[1] * f[1] + h[2] * f[2]) / fl;  // to the pivot, along the line of sight
+    if (!(along > 1.0f && along < 200.0f) || !(h[0] * h[0] + h[1] * h[1] + h[2] * h[2] < 200.0f * 200.0f)) return;
+    for (uint32_t i = 0; i < 3; i++) {
+        float pivot = e[i] + f[i] / fl * along, dir = g[i] / gl;
+        float ne = pivot - dir * along;
+        W32F(eye + i * 4, ne);
+        W32F(at + i * 4, ne + dir * fl);
+    }
+}
+
+namespace {
+// the camera's step toward where it is to look, its own (+0x6DC, a share of the way each frame), kept while it is 1
+float g_camera_step = -1;
+bool PlayerCamera(uint32_t cam) {
+    if (!cam || !mem::IsCommitted(cam + 0x6E0)) return false;
+    uint32_t body = kernel::R32(cam + 8);
+    return body && body == kernel::R32(kPlayer);
+}
+}  // namespace
+
+// at 0x269E4, before the camera (edi, the player's body at +8) turns part of the way toward where it is to look and
+// moves the sight (0x26340: the share of the way is its +0x6DC): while the mouse looks, all the way, so the view and
+// the sight follow the mouse at once. CameraFollow puts the share back after
+void CameraTurn(X86Context& ctx, uint8_t*) {
+    if (!PlayerCamera(ctx.edi)) return;
+    g_camera = ctx.edi;
+    if (!gv::g_mouse_aim) return;
+    g_camera_step = F32(ctx.edi + 0x6DC);
+    W32F(ctx.edi + 0x6DC, 1.0f);
+}
+void CameraFollow(X86Context& ctx, uint8_t*) {
+    if (g_camera_step < 0) return;
+    if (PlayerCamera(ctx.edi)) W32F(ctx.edi + 0x6DC, g_camera_step);
+    g_camera_step = -1;
+}
 
 // at 0x5846E, before the state's handlers: the player's velocity noted (in the view's frame), and for the walk and the
 // back step, after a frame StrafeMove smoothed, the speed they set that frame given back
@@ -317,7 +530,7 @@ void StrafeBefore(X86Context& ctx, uint8_t*) {
     if (!Frames(body, hx, hz, cx, cz)) return;
     // the left stick clicked this frame (ModernPad): turned to the view before the boost move starts
     if (gv::g_snap >= 0) {
-        if (gv::g_modern_controls && gv::GameFrame() - gv::g_snap <= 2) {
+        if (gv::Modern() && gv::GameFrame() - gv::g_snap <= 2) {
             static const bool log = std::getenv("STRAFELOG") != nullptr;
             if (log)
                 LOGI("strafe: frame %ld turned to the view, facing %.3f %.3f view %.3f %.3f", gv::GameFrame(), hx, hz,
@@ -327,6 +540,17 @@ void StrafeBefore(X86Context& ctx, uint8_t*) {
             hz = cz;
         }
         gv::g_snap = -1;
+    }
+    if (gv::Modern()) {
+        // the mouse across turns the character, and the view with it at once (CameraSet)
+        float deg = gv::TakeMouse(true);
+        if (deg != 0 && gv::g_mouse_aim) {
+            TurnBy(body, int32_t(std::lround(deg * kUnitsPerDegree)), true);
+            Frames(body, hx, hz, cx, cz);
+        }
+        FaceAhead(body, ctx.esi, handler);
+        HoldStick(body, ctx.esi);
+        Frames(body, hx, hz, cx, cz);
     }
     float vx = F32(body + 0x10), vz = F32(body + 0x18);
     // the view's right is (z, -x) of its forward
@@ -372,7 +596,7 @@ void StrafeMove(X86Context& ctx, uint8_t*) {
              F32(ctx.esi + 0x64), F32(ctx.esi + 0x68), F32(ctx.edi + 0x10), F32(ctx.edi + 0x18), g_move.bx, g_move.by,
              gv::g_strafe.port, gv::g_strafe.frame, gv::g_strafe.x, gv::g_strafe.y);
     if (log && handler) LOGI("strafe: push %.3f move %.3f %.3f walk %.3f times %.3f", gv::g_strafe.push, g_move.x, g_move.y, WalkSpeed(ctx.esi), F32(ctx.esi + 0x18));
-    if (!handler || !gv::g_modern_controls) return;
+    if (!handler || !gv::Modern()) return;
     uint32_t body = ctx.edi;
     float hx, hz, cx, cz;
     if (!Frames(body, hx, hz, cx, cz)) return;

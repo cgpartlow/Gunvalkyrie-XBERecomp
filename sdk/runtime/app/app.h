@@ -32,6 +32,7 @@ struct Settings {
     uint32_t msaa = 1;               // samples per pixel the screen's 3D is drawn with: 1 (off), 2, 4 or 8
     bool custom_textures = true;     // images in textures\replacement\ beside the exe replace the game's
     bool generated_textures = true;  // and those in textures\generated\, packs the game's own tools made on this PC
+    bool ui_bilinear = false;        // screen space draws (HUD, menus, text) read their textures filtered, not as the title asks
     bool dump_textures = false;      // each texture once into textures\dumps\ beside the exe
     uint32_t texture_dump_format = 0;  // 0 PNG, 1 DDS
     uint32_t audio_output = 0;         // audio::kOutputAuto, Stereo, Surround or Mono
@@ -41,6 +42,8 @@ struct Settings {
     uint32_t cutscene_zoom = kCutsceneFill;  // letterboxed cutscenes on a wide frame: zoomed to fill it, to the
                                              // console's width between thinner bands (fit), or as drawn (off)
     std::string join_ip;                   // co-op: a host past the LAN the system link search also asks
+    std::string game_path;  // UTF-8: where the game is when not in assets (a folder or a disc image), chosen when
+                            // FindGame found none (game_files.cpp)
 };
 
 Settings& Get();
@@ -66,8 +69,9 @@ float DisplayAspect();
 float WidenFactor();
 
 std::filesystem::path ExeDir();
-// the game in assets (game_files.cpp): its folder and this executable's xbe, from the extracted files or a disc
-// image (.iso), which it mounts as D:; false after telling the player what is missing
+// the game (game_files.cpp): in assets, else at Settings::game_path, else where the player shows it (then kept in
+// game_path); its folder and this executable's xbe, from the extracted files or a disc image (.iso), which it mounts
+// as D:; false when the player gave up
 struct GameFiles {
     std::filesystem::path dir;
     std::vector<uint8_t> xbe;
