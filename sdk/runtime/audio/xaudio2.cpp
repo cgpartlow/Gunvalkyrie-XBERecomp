@@ -11,11 +11,13 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <future>
 #include <optional>
 #include <thread>
 #include <vector>
 
+#include "app/app.h"
 #include "audio/audio.h"
 #include "core/log.h"
 
@@ -48,12 +50,54 @@ struct DeviceWatch : IXAudio2EngineCallback {
 DeviceWatch g_device;
 
 constexpr uint32_t kFrames = kRate / 100;  // 10 ms
+
+// The console's 5.1 always went out through its Dolby Digital (AC-3) encoder, whose low-frequency channel carries
+// only up to 120 Hz (ATSC A/52, the AC-3 standard). The encoder's own filter isn't published: ours is a 4th order
+// Butterworth low-pass at 120 Hz (24 dB an octave), two biquads by the bilinear transform with the cutoff prewarped
+// (the Audio EQ Cookbook's low-pass, Q 0.5412 and 1.3066). Only on the sub, only when the device plays the 5.1 itself
+// (stereo and mono leave the sub out); settings sub_lowpass.
+constexpr uint32_t kSub = 3;  // the sub's place in the bins
+constexpr double kSubCutoff = 120.0;
+struct SubLowpass {
+    struct Section {
+        double b0, b1, b2, a1, a2;
+        double x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+        float Run(float in) {
+            double x = in;
+            double y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+            x2 = x1;
+            x1 = x;
+            y2 = y1;
+            y1 = y;
+            return float(y);
+        }
+    };
+    Section s[2];
+    SubLowpass() {
+        const double q[2] = {0.54119610, 1.30656296};  // 1 / (2 cos(pi/8)), 1 / (2 cos(3 pi/8))
+        double w = 2.0 * 3.14159265358979323846 * kSubCutoff / kRate;
+        for (int i = 0; i < 2; i++) {
+            double alpha = std::sin(w) / (2.0 * q[i]);
+            double c = std::cos(w);
+            double a0 = 1.0 + alpha;
+            s[i] = {(1.0 - c) / 2.0 / a0, (1.0 - c) / a0, (1.0 - c) / 2.0 / a0, -2.0 * c / a0, (1.0 - alpha) / a0};
+        }
+    }
+    void Run(float* frames, uint32_t n) {
+        for (uint32_t i = 0; i < n; i++) {
+            float& x = frames[size_t(i) * kChannels + kSub];
+            x = s[1].Run(s[0].Run(x));
+        }
+    }
+};
 constexpr uint32_t kRetryBlocks = 100;     // a second between tries to open a device
 
 struct Output {
     IXAudio2* xa = nullptr;
     IXAudio2MasteringVoice* master = nullptr;
     IXAudio2SourceVoice* voice = nullptr;
+    bool own_speakers = false;  // the device plays the 5.1 as it is (SurroundMatrix), not folded
+    SubLowpass sub;
 };
 
 // the master's speakers have a centre, a sub and a back or side pair
@@ -155,6 +199,8 @@ void ApplyMatrix(Output& out) {
     g_mono = mode == kOutputMono;
     // a 5.1 mix on a device without 5.1 speakers is folded to stereo
     bool own_speakers = g_surround && HasSurround(mask);
+    out.own_speakers = own_speakers;
+    out.sub = SubLowpass();
     std::vector<float> m = own_speakers ? SurroundMatrix(mask, outputs) : FoldToStereo(outputs, g_mono);
     out.voice->SetOutputMatrix(out.master, kChannels, outputs, m.data());
     LOGR("audio: %s output, %u device channels", OutputName(), outputs);
@@ -218,6 +264,7 @@ void Pump(Output& out, const std::function<void(float*, uint32_t)>& render) {
         }
         float* b = &bufs[(n % kSlots) * kFrames * kChannels];
         render(b, kFrames);
+        if (out.own_speakers && app::Get().sub_lowpass) out.sub.Run(b, kFrames);
         XAUDIO2_BUFFER xb{};
         xb.AudioBytes = kFrames * kChannels * sizeof(float);
         xb.pAudioData = reinterpret_cast<const BYTE*>(b);

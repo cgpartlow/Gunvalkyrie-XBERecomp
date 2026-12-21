@@ -26,12 +26,16 @@ rem only the runtime DLLs the executables import; xbe_recomp.exe needs its own c
 rem exe it starts
 del /q "%OUT%\compiler\*.dll" 2>nul
 for %%f in (msvcp140 vcruntime140) do copy /y "%VCRUNTIME%\%%f.dll" "%OUT%\compiler\" >nul
-rem the compiler folder without its work folder: no game code goes in the zip, the first start builds it; the font
+rem the compiler folder without its work folder: no game code goes in the zip, the first start builds it; DXC's
+rem dxcompiler.dll and dxil.dll, which the Vulkan renderer compiles its shaders with (the build copies them beside the
+rem exe); the font
 rem the upscaled UI can draw its menu letters from (IPA Font License, see fonts\README.md)
-7z a "%ZIP%" ".\%OUT%\%GAME_EXE%.exe" ".\%OUT%\release\assets" ".\%OUT%\compiler" .\README.md .\run_debug.bat .\fonts "%SDK%\THIRD_PARTY.txt" .\LICENSE "%D3DCOMPILER%" "%VCRUNTIME%\msvcp140.dll" "%VCRUNTIME%\vcruntime140.dll" "%VCRUNTIME%\vcruntime140_1.dll" -xr!work
+7z a "%ZIP%" ".\%OUT%\%GAME_EXE%.exe" ".\%OUT%\release\assets" ".\%OUT%\compiler" ".\%OUT%\dxcompiler.dll" ".\%OUT%\dxil.dll" .\README.md .\run_debug.bat .\fonts "%SDK%\THIRD_PARTY.txt" .\LICENSE "%D3DCOMPILER%" "%VCRUNTIME%\msvcp140.dll" "%VCRUNTIME%\vcruntime140.dll" "%VCRUNTIME%\vcruntime140_1.dll" -xr!work
 if errorlevel 1 exit /b 1
 rem the list of shaders play has needed so far (recipes, none of the game's code): a new install compiles them in the
 rem background on its first start (sdk/runtime/gpu/shader_warm.h)
 if exist "%OUT%\shaders.list" 7z a "%ZIP%" ".\%OUT%\shaders.list" >nul
+rem and the pipelines (render states, none of the game's code), made in the background once those are
+if exist "%OUT%\pipelines.list" 7z a "%ZIP%" ".\%OUT%\pipelines.list" >nul
 echo.
 echo   %ZIP% is ready: no game files or game code are in it, attach it to a GitHub release.

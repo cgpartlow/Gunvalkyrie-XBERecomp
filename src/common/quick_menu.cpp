@@ -104,6 +104,7 @@ struct Confirm {
     bool open = false;
     std::string text;
     void (*run)() = nullptr;
+    int choice = 0;  // the button lit: 0 YES, 1 NO; A, Enter or a click presses it
 };
 Confirm g_confirm;
 bool g_exit_only = false;  // the menu is only the question whether to leave the game (ExitPrompt)
@@ -665,9 +666,11 @@ void Draw(std::vector<Item>& items, Acts& acts) {
     }
 }
 
-// the question on its circuit board, in the middle of the screen, pw wide at most; a click on YES or NO answers
+// the question on its circuit board, in the middle of the screen, pw wide at most: YES and NO, the lit one pressed by
+// A or Enter; the mouse lights the one it moves onto, and a click presses it
 void DrawConfirm(ImDrawList* dl, float W, float H, float u, float pw, Acts& acts) {
     ImVec2 mouse = ImGui::GetIO().MousePos;
+    bool moved = ImGui::GetIO().MouseDelta.x != 0 || ImGui::GetIO().MouseDelta.y != 0;
     {
         float qs = u * 2.7f;
         float cw = std::min(pw * 0.86f, std::max(u * 70.0f, Width(qs, g_confirm.text, Face::Text) + u * 12)), ch = u * 22.0f;
@@ -678,14 +681,21 @@ void DrawConfirm(ImDrawList* dl, float W, float H, float u, float pw, Acts& acts
         float bw = u * 18.0f, bh = u * 5.2f, by = cy + ch - bh - u * 3.4f;
         float yes_x = cx + cw / 2 - bw - u * 2, no_x = cx + cw / 2 + u * 2;
         bool click = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
-        const char* yes = g_controller_last ? "A: YES" : "ENTER: YES";
-        const char* no = g_controller_last ? "B: NO" : "ESC: NO";
-        Tube(dl, yes_x, by, yes_x + bw, by + bh, true);
-        Centred(dl, u * 2.6f, yes_x, by + (bh - u * 2.6f) / 2, bw, kYellow, yes, Face::Label, kOutlineWarm);
-        Tube(dl, no_x, by, no_x + bw, by + bh, false);
-        Centred(dl, u * 2.6f, no_x, by + (bh - u * 2.6f) / 2, bw, kTealText, no);
-        if (click && Inside(mouse, yes_x, by, yes_x + bw, by + bh)) acts.accept = true;
-        if (click && Inside(mouse, no_x, by, no_x + bw, by + bh)) acts.back = true;
+        const float xs[2] = {yes_x, no_x};
+        const char* labels[2] = {"YES", "NO"};
+        for (int i = 0; i < 2; i++) {
+            bool over = Inside(mouse, xs[i], by, xs[i] + bw, by + bh);
+            if (over && (moved || click)) g_confirm.choice = i;
+            if (over && click) acts.accept = true;
+        }
+        for (int i = 0; i < 2; i++) {
+            bool lit = g_confirm.choice == i;
+            Tube(dl, xs[i], by, xs[i] + bw, by + bh, lit);
+            if (lit)
+                Centred(dl, u * 2.6f, xs[i], by + (bh - u * 2.6f) / 2, bw, kYellow, labels[i], Face::Label, kOutlineWarm);
+            else
+                Centred(dl, u * 2.6f, xs[i], by + (bh - u * 2.6f) / 2, bw, kTealText, labels[i]);
+        }
     }
 }
 
@@ -740,12 +750,15 @@ void Frame() {
     Draw(items, acts);
     if (g_capture != Capture::None) return;
     if (g_confirm.open) {
-        if (acts.accept) {
+        // left and right (or up and down) move between YES and NO; A presses the lit one, B is NO
+        if (acts.side) g_confirm.choice = acts.side < 0 ? 0 : 1;
+        else if (acts.row) g_confirm.choice ^= 1;
+        if (acts.accept && g_confirm.choice == 0) {
             void (*run)() = g_confirm.run;
             g_confirm = {};
             if (run) run();
             if (g_exit_only) Close();
-        } else if (acts.back) {
+        } else if (acts.back || acts.accept) {
             g_confirm = {};
             if (g_exit_only) Close();
         }

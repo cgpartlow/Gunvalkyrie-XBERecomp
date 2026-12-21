@@ -21,21 +21,46 @@ inline constexpr uint32_t kAspectAuto = 0, kAspect4x3 = 1, kAspect16x9 = 2;
 // Settings::cutscene_zoom, for a title that widens its 3D (gpu/screen_fit.h)
 inline constexpr uint32_t kCutsceneOff = 0, kCutsceneFit = 1, kCutsceneFill = 2;
 
+// what draws the frame
+enum class Renderer : uint32_t { D3D11, D3D12, Vulkan };
+inline const char* RendererName(Renderer r) {
+    if (r == Renderer::D3D11) return "Direct3D 11";
+    return r == Renderer::Vulkan ? "Vulkan" : "Direct3D 12";
+}
+Renderer DefaultRenderer();  // Vulkan on Wine and Proton, Direct3D 12 where it runs, else Direct3D 11
+
 struct Settings {
     DisplayMode display_mode = DisplayMode::Borderless;
     uint32_t width = 0, height = 0;  // 0 is the desktop mode
     uint32_t render_percent = 100;   // of the output height
     uint32_t fps_cap = 60;           // 0 unlimited, kFpsCapRefresh the monitor's refresh rate
     bool vsync = true;
+    bool hdr_output = true;          // HDR10 on a display with Windows HDR on
+    Renderer renderer = DefaultRenderer();  // one that fails to start, or loses the GPU, gives way to the others
     uint32_t aniso = 0;              // 0 as the game asks
     uint32_t anti_aliasing = 0;      // over the finished frame: 0 off, 1 FXAA, 2 SMAA (gpu/aa.h)
     uint32_t msaa = 1;               // samples per pixel the screen's 3D is drawn with: 1 (off), 2, 4 or 8
     bool custom_textures = true;     // images in textures\replacement\ beside the exe replace the game's
     bool generated_textures = true;  // and those in textures\generated\, packs the game's own tools made on this PC
+    bool native_texel_passes = true;  // a small target the title works out texel for texel from its own textures (its
+                                      // ripples) kept at the console's size, else scaled with the rest
+    bool precreate_pipelines = true;  // pipelines.list's pipelines made in the background at start (gpu/shader_warm.h),
+                                      // else each when a draw first needs it, as before
     bool ui_bilinear = false;        // screen space draws (HUD, menus, text) read their textures filtered, not as the title asks
     bool dump_textures = false;      // each texture once into textures\dumps\ beside the exe
     uint32_t texture_dump_format = 0;  // 0 PNG, 1 DDS
     uint32_t audio_output = 0;         // audio::kOutputAuto, Stereo, Surround or Mono
+    bool console_distance = true;      // 3D voices fade with distance by the XDK library's curve and rolloff factors
+                                       // (xdk/dsound.cpp LibraryAttenuation), else min / distance as before
+    bool console_reverb = true;        // the reverb's parameters from the title's own library conversion when its
+                                       // config names it (xdk/dsound.cpp LibraryReverb), else worked out on the host
+    bool sub_lowpass = true;           // on 5.1 the sub low-passed at 120 Hz as the console's Dolby Digital carried it
+                                       // (audio/xaudio2.cpp SubLowpass), else full range as before
+    bool console_voice = true;         // voice levels in the voice processor's 1/64 dB steps, glided over its 32-sample
+                                       // frame (xdk/dsound.cpp RegisterLevel, AudibleLanes), else exact and ramped
+                                       // across each block as before
+    bool console_hrtf = true;          // mono 3D voices through the title's own HRTF filters when it asks for them
+                                       // (audio/hrtf.h), else by the interaural delay alone as before
     uint32_t aspect = 0;               // kAspectAuto, kAspect4x3 or kAspect16x9: the TV the console reports (Widescreen)
     bool ultrawide = true;             // an output wider than 16:9 is filled (DisplayAspect), else 16:9 between bars
     bool frame_interpolation = true;  // GameInfo::logic_rate: frames drawn between the game's, up to the fps cap
@@ -67,6 +92,8 @@ float DisplayAspect();
 // GameInfo::widens_3d: how many times wider than 4:3 the title's 3D is drawn (DisplayAspect over 4:3), 1 at 4:3 or
 // for any other title. Its screen space draws are kept 4:3 in the middle of the frame by the renderer.
 float WidenFactor();
+// any thread: the shape the frame is shown at, GameInfo::frame_aspect, else the console's 16:9 or 4:3
+float FrameAspect();
 
 std::filesystem::path ExeDir();
 // the game (game_files.cpp): in assets, else at Settings::game_path, else where the player shows it (then kept in
@@ -136,6 +163,8 @@ struct GameInfo {
     // whatever the fps cap, and with Settings::frame_interpolation the renderer draws frames between them up to the
     // cap (gpu/render_thread.cpp); 0 paces by the fps cap
     uint32_t logic_rate = 0;
+    float (*frame_aspect)();  // any thread: a wider shape the title draws for, null for the console's
+    bool (*frame_colour)(float m[9]);  // render thread: a 3x3 matrix on the shown frame's linear colour, false for none
 };
 extern const GameInfo kGame;
 

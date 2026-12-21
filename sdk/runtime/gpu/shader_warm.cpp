@@ -1,5 +1,6 @@
 // shader_warm.h: the shader cache's files, the recipe list and the background compiles
 #include "gpu/shader_warm.h"
+#include "gpu/spirv.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -64,6 +65,63 @@ fs::path CachePath(uint64_t hash) {
     return app::ExeDir() / "shader_cache" / name;
 }
 
+// A cache file's write time is when it was last used: a shader's name is its source's hash, so when the renderer's
+// shaders change every name does, and the old files would stay for ever. Each file read is dated now (once a session,
+// and only if it is a day old). Every listed shader is read at every start, the vertex programs' too (programs.dat), so
+// once all of them have been (the Worker's check) a file unused this long is no current shader's, and Prune removes it
+constexpr auto kUnusedFor = std::chrono::hours(24 * 14);
+std::mutex g_touch_lock;
+std::unordered_set<uint64_t> g_touched;
+
+void Touch(uint64_t hash) {
+    {
+        std::lock_guard<std::mutex> l(g_touch_lock);
+        if (!g_touched.insert(hash).second) return;
+    }
+    HANDLE h = CreateFileW(CachePath(hash).c_str(), FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return;
+    FILETIME now{}, written{};
+    GetSystemTimeAsFileTime(&now);
+    auto ticks = [](const FILETIME& t) { return (uint64_t(t.dwHighDateTime) << 32) | t.dwLowDateTime; };
+    constexpr uint64_t kDay = 24ull * 3600 * 10000000;  // FILETIME counts 100 ns
+    if (GetFileTime(h, nullptr, nullptr, &written) && ticks(now) - ticks(written) > kDay)
+        SetFileTime(h, nullptr, nullptr, &now);
+    CloseHandle(h);
+}
+
+// once a session, when a batch is done and every listed shader has been made or read (each read has dated its file):
+// the cache files unused for two weeks go (an older renderer's shaders, or the renderer not used for two weeks), and
+// .part files a closed game left
+void Prune() {
+    std::error_code ec;
+    fs::path dir = app::ExeDir() / "shader_cache";
+    auto now = fs::file_time_type::clock::now();
+    std::vector<fs::path> stale;
+    for (const auto& e : fs::directory_iterator(dir, ec)) {
+        std::error_code e2;
+        if (!e.is_regular_file(e2)) continue;
+        auto written = e.last_write_time(e2);
+        if (e2) continue;
+        auto age = now - written;
+        auto ext = e.path().extension();
+        if ((ext == L".bin" && age > kUnusedFor) || (ext == L".part" && age > std::chrono::hours(24)))
+            stale.push_back(e.path());
+    }
+    uint32_t removed = 0;
+    uint64_t bytes = 0;
+    for (const fs::path& p : stale) {
+        std::error_code e2;
+        uint64_t size = fs::file_size(p, e2);
+        if (fs::remove(p, e2)) {  // a file open right now is not removed
+            removed++;
+            if (size != uint64_t(-1)) bytes += size;
+        }
+    }
+    if (removed)
+        LOGR("shaders: removed %u cache files unused for two weeks (%.1f MB)", removed, double(bytes) / (1 << 20));
+}
+
 }  // namespace
 
 uint64_t ShaderHash(const std::string& src, const char* entry, const char* profile, uint64_t& check) {
@@ -84,6 +142,7 @@ bool LoadCached(uint64_t hash, uint64_t check, size_t source_size, ComPtr<ID3DBl
               std::fread(code->GetBufferPointer(), 1, h.code_size, f) == h.code_size;
     std::fclose(f);
     if (!ok) code.Reset();
+    else Touch(hash);
     return ok;
 }
 
@@ -175,18 +234,121 @@ struct Job {
 std::mutex g_lock;
 std::condition_variable g_wake;
 std::deque<Job> g_jobs;
-std::unordered_set<uint64_t> g_known;  // shaders the list has
+std::unordered_set<uint64_t> g_known;  // recipes the list has, by RecipeName (two recipes making one shader are both
+                                       // kept, as a pipeline may name either; one generated anew is not added again)
 std::unordered_map<uint64_t, std::vector<Record>> g_waiting;  // a program's recipes, until the title loads it
 std::unordered_set<uint64_t> g_programs;                       // programs seen this run
-std::unordered_map<uint64_t, std::vector<uint32_t>> g_program_code;
+std::unordered_map<uint64_t, std::vector<uint32_t>> g_program_code;  // every program's code known: programs.dat, then this run's
 bool g_started = false;
 int g_busy = 0;
 std::atomic<uint32_t> g_compiled{0}, g_cached{0}, g_failed{0}, g_changed{0};
 std::chrono::steady_clock::time_point g_began;
+// the batch (queued while the workers were idle, until they are again): queued, done, and those not in the cache
+uint32_t g_batch_total = 0, g_batch_done = 0;
+std::atomic<uint32_t> g_batch_new{0};
 
 fs::path ListPath() { return app::ExeDir() / "shaders.list"; }
+fs::path ExtraListDir() { return app::ExeDir() / "shader_lists"; }
+constexpr uint32_t kPipelinesMagic = 0x324C5058;  // pipelines.list's, "XPL2" (its shaders by recipe)
+
+// ---- recipes: a shader by what it is generated from, a name that outlives the generated source ----
+// pipelines.list names its shaders by recipe, not by cache name: a runtime generating a shader differently gives it
+// a new cache name, but the recipe still says which shader it is. g_current holds each recipe's shader as this
+// runtime generates it (Direct3D's cache name), from the background compiles and from the draws
+std::mutex g_current_lock;
+std::unordered_map<uint64_t, uint64_t> g_current;
+std::atomic<uint32_t> g_resolved{0};  // g_current's entries, so a pipeline waiting for its shaders tries again
+
+uint64_t RecipeName(Record r, const void* key) {
+    r.shader = 0;  // the cache name it had is no part of it
+    r.reserved = 0;
+    uint64_t h = Hash(&r, sizeof r);
+    return r.key_size ? Hash(key, r.key_size, h) : h;
+}
+
+void Resolved(uint64_t recipe, uint64_t shader) {
+    std::lock_guard<std::mutex> l(g_current_lock);
+    auto [it, added] = g_current.try_emplace(recipe, shader);
+    if (added || it->second != shader) {
+        it->second = shader;
+        g_resolved++;
+    }
+}
+
+// a file's first four bytes: shader_lists\ holds shader lists and pipeline lists, told apart by them, whatever a
+// copied list was renamed to
+uint32_t FileMagic(const fs::path& path) {
+    uint32_t magic = 0;
+    if (FILE* f = _wfopen(path.c_str(), L"rb")) {
+        if (std::fread(&magic, 4, 1, f) != 1) magic = 0;
+        std::fclose(f);
+    }
+    return magic;
+}
 
 uint64_t ProgramHash(const std::vector<uint32_t>& program) { return Hash(program.data(), program.size() * 4); }
+
+// ---- shader_cache\programs.dat: the title's vertex programs seen on this PC ----
+// The list holds only a program's hash, so a program's shaders could be made only once the title loaded it again, in
+// its stage. This PC's own copies are kept with its compiled shaders (never in the list, which a release carries), so
+// every listed shader is made at start and a stage loads with its shaders ready. "XSP1", then per program its hash,
+// its token count and its tokens
+constexpr uint32_t kProgramsMagic = 0x31505358;
+fs::path ProgramsPath() { return app::ExeDir() / "shader_cache" / "programs.dat"; }
+
+// under g_lock
+void ReadPrograms() {
+    FILE* f = _wfopen(ProgramsPath().c_str(), L"rb");
+    if (!f) return;
+    uint32_t magic = 0;
+    if (std::fread(&magic, 4, 1, f) == 1 && magic == kProgramsMagic) {
+        for (;;) {
+            uint64_t hash = 0;
+            uint32_t tokens = 0;
+            if (std::fread(&hash, 8, 1, f) != 1 || std::fread(&tokens, 4, 1, f) != 1 || !tokens || tokens > (1u << 16))
+                break;
+            std::vector<uint32_t> code(tokens);
+            if (std::fread(code.data(), 4, tokens, f) != tokens) break;  // cut short: the rest is lost
+            if (ProgramHash(code) == hash) g_program_code.emplace(hash, std::move(code));
+        }
+    }
+    std::fclose(f);
+}
+
+// under g_lock
+void StoreProgram(uint64_t hash, const std::vector<uint32_t>& code) {
+    std::error_code ec;
+    fs::create_directories(ProgramsPath().parent_path(), ec);
+    FILE* f = _wfopen(ProgramsPath().c_str(), L"ab");
+    if (!f) return;
+    std::fseek(f, 0, SEEK_END);
+    if (std::ftell(f) == 0) std::fwrite(&kProgramsMagic, 4, 1, f);
+    uint32_t tokens = uint32_t(code.size());
+    std::fwrite(&hash, 8, 1, f);
+    std::fwrite(&tokens, 4, 1, f);
+    std::fwrite(code.data(), 4, tokens, f);
+    std::fclose(f);
+}
+
+void Queue(Job j);  // under g_lock
+
+// under g_lock: the listed programs whose code is known, queued
+void QueueKnownPrograms() {
+    for (auto it = g_waiting.begin(); it != g_waiting.end();) {
+        auto code = g_program_code.find(it->first);
+        if (code == g_program_code.end()) {
+            ++it;
+            continue;
+        }
+        for (const Record& r : it->second) {
+            Job j;
+            j.r = r;
+            j.program = code->second;
+            Queue(std::move(j));
+        }
+        it = g_waiting.erase(it);
+    }
+}
 
 void Append(const Record& r, const void* key) {
     FILE* f = _wfopen(ListPath().c_str(), L"ab");
@@ -201,9 +363,12 @@ void Append(const Record& r, const void* key) {
     std::fclose(f);
 }
 
+std::atomic<int> g_flavour{int(Flavour::Dxbc)};
+
 // the shader a recipe makes, as the renderer makes it at a draw
 std::string Source(const Job& j, const char*& profile) {
-    profile = j.r.kind == kPixel ? "ps_5_0" : "vs_5_0";
+    bool spirv = g_flavour.load() == int(Flavour::Spirv);
+    profile = j.r.kind == kPixel ? (spirv ? "ps_6_0" : "ps_5_0") : (spirv ? "vs_6_0" : "vs_5_0");
     if (j.r.kind == kPixel) return PixelHlsl(j.pixel);
     std::string src;
     if (j.r.kind == kProgram) {
@@ -220,16 +385,26 @@ std::string Source(const Job& j, const char*& profile) {
 void Run(const Job& j) {
     const char* profile = "";
     std::string src = Source(j, profile);
+    bool spirv = g_flavour.load() == int(Flavour::Spirv);
     uint64_t check = 0, hash = ShaderHash(src, "main", profile, check);
-    if (hash != j.r.shader) g_changed++;  // generated differently by this runtime: still the shader a draw will ask for
+    // generated differently by this runtime: still the shader a draw will ask for (the list names Direct3D's)
+    if (!spirv && hash != j.r.shader) g_changed++;
+    if (!spirv) Resolved(RecipeName(j.r, j.r.kind == kPixel ? static_cast<const void*>(&j.pixel) : &j.fixed), hash);
     ComPtr<ID3DBlob> code, err;
     // in the cache, or the renderer is compiling it right now (it will be in the cache)
     if (LoadCached(hash, check, src.size(), code) || !TryClaim(hash)) {
         g_cached++;
         return;
     }
-    if (FAILED(D3DCompile(src.data(), src.size(), nullptr, nullptr, nullptr, "main", profile,
-                          kCompileFlags, 0, &code, &err))) {
+    if (spirv) {
+        std::string errors;
+        code = CompileSpirv(src, "main", profile, errors);
+    } else if (FAILED(D3DCompile(src.data(), src.size(), nullptr, nullptr, nullptr, "main", profile, kCompileFlags, 0,
+                                 &code, &err))) {
+        code.Reset();
+    }
+    g_batch_new++;  // not in the cache: the notice shows
+    if (!code) {
         Release(hash);
         g_failed++;
         return;
@@ -251,32 +426,56 @@ void Worker() {
             g_busy++;
         }
         Run(j);
-        std::lock_guard<std::mutex> l(g_lock);
-        g_busy--;
-        // a batch is done: what it came to, once there was something to compile
-        if (g_jobs.empty() && !g_busy && g_compiled.load()) {
-            double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - g_began).count();
-            LOGR("shaders: %u compiled in the background, %u were in the cache, %u failed, %u generated anew "
-                 "(%.1f s since the first)",
-                 g_compiled.exchange(0), g_cached.exchange(0), g_failed.load(), g_changed.load(), s);
+        bool prune = false;
+        {
+            static bool pruned = false;
+            std::lock_guard<std::mutex> l(g_lock);
+            g_busy--;
+            g_batch_done++;
+            if (g_jobs.empty() && !g_busy) {
+                // a batch is done: what it came to, once there was something to compile
+                if (g_compiled.load()) {
+                    double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - g_began).count();
+                    LOGR("shaders: %u compiled in the background, %u were in the cache, %u failed, %u generated anew "
+                         "(%.1f s since the first)",
+                         g_compiled.exchange(0), g_cached.exchange(0), g_failed.load(), g_changed.load(), s);
+                }
+                // only once every listed shader has been made or read this run: a listed program this PC has not seen
+                // (from another PC's list) waits for its stage, and its shaders' files may be old but current
+                static bool told = false;
+                if (!pruned && !g_waiting.empty() && !told) {
+                    told = true;
+                    LOGR("shaders: the cache's clean-up waits for %zu listed vertex programs this PC has not loaded yet",
+                         g_waiting.size());
+                }
+                prune = !pruned && g_waiting.empty();
+                if (prune) pruned = true;
+            }
         }
+        if (prune) Prune();
     }
 }
 
 // under g_lock
 void Queue(Job j) {
-    if (g_jobs.empty() && !g_busy) g_began = std::chrono::steady_clock::now();
+    if (g_jobs.empty() && !g_busy) {
+        g_began = std::chrono::steady_clock::now();
+        g_batch_total = g_batch_done = 0;
+        g_batch_new = 0;
+    }
+    g_batch_total++;
     g_jobs.push_back(std::move(j));
     g_wake.notify_one();
 }
 
-void ReadList() {
-    FILE* f = _wfopen(ListPath().c_str(), L"rb");
-    if (!f) return;
+// one list's recipes, those not seen yet queued (a program's waiting for it); extra: another PC's list, its new
+// recipes added to this one's. False when the file is another version's
+bool ReadOneList(const fs::path& path, bool extra, uint32_t& pixel, uint32_t& fixed, uint32_t& program) {
+    FILE* f = _wfopen(path.c_str(), L"rb");
+    if (!f) return true;
     ListHeader h{};
     bool fits = std::fread(&h, sizeof h, 1, f) == 1 && h.magic == kListMagic && h.pixel_key_size == sizeof(PixelKey) &&
                 h.fixed_key_size == sizeof(FixedKey) && h.record_size == sizeof(Record);
-    uint32_t pixel = 0, fixed = 0, program = 0;
     while (fits) {
         Job j;
         if (std::fread(&j.r, sizeof j.r, 1, f) != 1) break;
@@ -284,7 +483,8 @@ void ReadList() {
         if (j.r.kind < kPixel || j.r.kind > kFixed || j.r.key_size != want) break;  // cut short or damaged: stop here
         void* key = j.r.kind == kPixel ? static_cast<void*>(&j.pixel) : static_cast<void*>(&j.fixed);
         if (want && std::fread(key, 1, want, f) != want) break;
-        if (!g_known.insert(j.r.shader).second) continue;
+        if (!g_known.insert(RecipeName(j.r, key)).second) continue;
+        if (extra) Append(j.r, key);
         if (j.r.kind == kProgram) {
             g_waiting[j.r.program_hash].push_back(j.r);
             program++;
@@ -294,46 +494,210 @@ void ReadList() {
         }
     }
     std::fclose(f);
-    if (!fits) {
+    return fits;
+}
+
+void ReadList() {
+    uint32_t pixel = 0, fixed = 0, program = 0;
+    if (!ReadOneList(ListPath(), false, pixel, fixed, program)) {
         // another runtime's list: its keys no longer mean what they did, a new list starts
         std::error_code ec;
         fs::rename(ListPath(), fs::path(ListPath()) += L".old", ec);
         LOGR("shaders: shaders.list is from another version of the runtime, a new one starts");
-        return;
+        pixel = fixed = program = 0;
+    } else {
+        LOGR("shaders: shaders.list has %u pixel, %u fixed function and %u vertex program shaders", pixel, fixed,
+             program);
     }
-    LOGR("shaders: shaders.list has %u pixel, %u fixed function and %u vertex program shaders", pixel, fixed, program);
+    // other PCs' lists: what they have that this one lacks joins it (they stay where they are; read again, they add
+    // nothing new)
+    std::error_code ec;
+    fs::create_directories(ExtraListDir(), ec);
+    for (const auto& entry : fs::directory_iterator(ExtraListDir(), ec)) {
+        if (!entry.is_regular_file(ec) || entry.path().extension() != L".list") continue;
+        if (FileMagic(entry.path()) == kPipelinesMagic) continue;  // another PC's pipelines.list (ListedPipelines)
+        uint32_t p = 0, x = 0, v = 0;
+        bool ok = ReadOneList(entry.path(), true, p, x, v);
+        std::string name = entry.path().filename().string();
+        if (!ok) LOGR("shaders: shader_lists\\%s is from another version of the runtime, left out", name.c_str());
+        else if (p + x + v)
+            LOGR("shaders: shader_lists\\%s added %u pixel, %u fixed function and %u vertex program shaders",
+                 name.c_str(), p, x, v);
+    }
 }
 
-// a newly needed shader into the list
-void Record_(Record r, const void* key) {
+// a newly needed shader into the list; its recipe's name
+uint64_t Record_(Record r, const void* key) {
+    uint64_t recipe = RecipeName(r, key);
+    Resolved(recipe, r.shader);
     std::lock_guard<std::mutex> l(g_lock);
-    if (!g_started || !g_known.insert(r.shader).second) return;
-    Append(r, key);
+    if (g_started && g_known.insert(recipe).second) Append(r, key);
+    return recipe;
 }
 
 }  // namespace
 
-void Start() {
+void Start(Flavour flavour) {
     std::lock_guard<std::mutex> l(g_lock);
-    if (g_started) return;
+    if (g_started && int(flavour) == g_flavour.load()) return;
+    g_flavour = int(flavour);
+    if (g_started) {
+        // the renderer swapped: the listed shaders again, in its flavour (the programs the title already made wait
+        // for their next selection)
+        g_known.clear();
+        g_waiting.clear();
+        ReadList();
+        QueueKnownPrograms();
+        return;
+    }
     g_started = true;
+    ReadPrograms();
     ReadList();
     // half the CPU's threads, at most 4: more starve the title's own threads during its first load
     unsigned n = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 4u);
     for (unsigned i = 0; i < n; i++) std::thread(Worker).detach();
-    // programs the title made before the renderer started
-    for (auto& [hash, code] : g_program_code) {
-        auto it = g_waiting.find(hash);
-        if (it == g_waiting.end()) continue;
-        for (const Record& r : it->second) {
-            Job j;
-            j.r = r;
-            j.program = code;
-            Queue(std::move(j));
-        }
-        g_waiting.erase(it);
+    // the programs kept from earlier runs and those the title made before the renderer started
+    QueueKnownPrograms();
+}
+
+// ---- pipelines.list ----
+namespace {
+// "XPL2" (kPipelinesMagic), then the renderer's key size; the keys follow, raw
+std::mutex g_pipe_lock;
+std::unordered_set<uint64_t> g_pipes;  // keys listed, by hash
+uint32_t g_pipe_size = 0;              // the key size the list was read for, 0 until it is
+std::vector<std::vector<uint8_t>> g_pipe_early;  // made before the list was read: added once it is
+std::atomic<uint32_t> g_pipe_total{0}, g_pipe_done{0}, g_pipe_slow{0};
+fs::path PipelinesPath() { return app::ExeDir() / "pipelines.list"; }
+
+// one file's keys of size bytes; false for another version's (the key size differs)
+bool ReadPipelines(const fs::path& path, uint32_t size, std::vector<std::vector<uint8_t>>& keys) {
+    FILE* f = _wfopen(path.c_str(), L"rb");
+    if (!f) return true;
+    uint32_t h[2] = {};
+    bool fits = std::fread(h, sizeof h, 1, f) == 1 && h[0] == kPipelinesMagic && h[1] == size;
+    std::vector<uint8_t> key(size);
+    while (fits && std::fread(key.data(), 1, size, f) == size) keys.push_back(key);
+    std::fclose(f);
+    return fits;
+}
+
+void AppendPipeline(const void* key, uint32_t size) {
+    FILE* f = _wfopen(PipelinesPath().c_str(), L"ab");
+    if (!f) return;
+    std::fseek(f, 0, SEEK_END);
+    if (std::ftell(f) == 0) {
+        uint32_t h[2] = {kPipelinesMagic, size};
+        std::fwrite(h, sizeof h, 1, f);
     }
-    g_program_code.clear();
+    std::fwrite(key, 1, size, f);
+    std::fclose(f);
+}
+}  // namespace
+
+std::vector<std::vector<uint8_t>> ListedPipelines(uint32_t size) {
+    std::lock_guard<std::mutex> l(g_pipe_lock);
+    g_pipe_size = size;
+    std::vector<std::vector<uint8_t>> keys;
+    if (!ReadPipelines(PipelinesPath(), size, keys)) {
+        std::error_code ec;
+        fs::rename(PipelinesPath(), fs::path(PipelinesPath()) += L".old", ec);
+        LOGR("pipelines: pipelines.list is from another version of the runtime, a new one starts");
+        keys.clear();
+    }
+    std::error_code ec;
+    // a key half written when the game was closed: the list is written again without it, else the keys added after
+    // it would be read out of step
+    uintmax_t bytes = fs::file_size(PipelinesPath(), ec);
+    if (!ec && !keys.empty() && bytes != 8 + uintmax_t(keys.size()) * size) {
+        fs::remove(PipelinesPath(), ec);
+        for (const auto& k : keys) AppendPipeline(k.data(), size);
+    }
+    for (const auto& k : keys) g_pipes.insert(Hash(k.data(), k.size()));
+    uint32_t own = uint32_t(keys.size());
+    // other PCs' lists: what this one lacks joins it
+    for (const auto& entry : fs::directory_iterator(ExtraListDir(), ec)) {
+        auto ext = entry.path().extension();
+        if (!entry.is_regular_file(ec) || (ext != L".list" && ext != L".pipelines")) continue;
+        if (FileMagic(entry.path()) != kPipelinesMagic) continue;  // a shader list
+        std::vector<std::vector<uint8_t>> more;
+        std::string name = entry.path().filename().string();
+        if (!ReadPipelines(entry.path(), size, more)) {
+            LOGR("pipelines: shader_lists\\%s is from another version of the runtime, left out", name.c_str());
+            continue;
+        }
+        uint32_t added = 0;
+        for (auto& k : more) {
+            if (!g_pipes.insert(Hash(k.data(), k.size())).second) continue;
+            AppendPipeline(k.data(), size);
+            keys.push_back(std::move(k));
+            added++;
+        }
+        if (added) LOGR("pipelines: shader_lists\\%s added %u pipelines", name.c_str(), added);
+    }
+    for (auto& k : g_pipe_early)
+        if (k.size() == size && g_pipes.insert(Hash(k.data(), k.size())).second) AppendPipeline(k.data(), size);
+    g_pipe_early.clear();
+    LOGR("pipelines: pipelines.list has %u pipelines", own);
+    return keys;
+}
+
+void RecordPipeline(const void* key, uint32_t size) {
+    std::lock_guard<std::mutex> l(g_pipe_lock);
+    if (!g_pipe_size) {
+        const uint8_t* b = static_cast<const uint8_t*>(key);
+        g_pipe_early.emplace_back(b, b + size);
+        return;
+    }
+    if (size != g_pipe_size) return;
+    if (!g_pipes.insert(Hash(key, size)).second) return;
+    AppendPipeline(key, size);
+}
+
+bool CurrentShader(uint64_t recipe, uint64_t& shader) {
+    std::lock_guard<std::mutex> l(g_current_lock);
+    auto it = g_current.find(recipe);
+    if (it == g_current.end()) return false;
+    shader = it->second;
+    return true;
+}
+
+uint32_t ResolvedCount() { return g_resolved.load(); }
+
+bool LoadCachedCode(uint64_t hash, ComPtr<ID3DBlob>& code) {
+    FILE* f = _wfopen(CachePath(hash).c_str(), L"rb");
+    if (!f) return false;
+    CacheHeader h{};
+    bool ok = std::fread(&h, sizeof h, 1, f) == 1 && h.magic == kCacheMagic && h.code_size > 0 &&
+              h.code_size < (16u << 20) && SUCCEEDED(D3DCreateBlob(h.code_size, &code)) &&
+              std::fread(code->GetBufferPointer(), 1, h.code_size, f) == h.code_size;
+    std::fclose(f);
+    if (!ok) code.Reset();
+    else Touch(hash);
+    return ok;
+}
+
+bool Idle() {
+    std::lock_guard<std::mutex> l(g_lock);
+    return g_started && g_jobs.empty() && !g_busy;
+}
+
+void PipelineWork(uint32_t count) {
+    g_pipe_total += count;
+}
+void PipelineDone(bool slow) {
+    g_pipe_done++;
+    if (slow) g_pipe_slow++;
+}
+
+bool Progress(uint32_t& done, uint32_t& total) {
+    std::lock_guard<std::mutex> l(g_lock);
+    uint32_t pdone = g_pipe_done, ptotal = g_pipe_total;
+    done = g_batch_done + pdone;
+    total = g_batch_total + ptotal;
+    bool shaders = g_batch_new.load() && g_batch_done < g_batch_total;
+    bool pipelines = g_pipe_slow.load() && pdone < ptotal;
+    return shaders || pipelines;
 }
 
 void NoteProgram(const std::vector<uint32_t>& program) {
@@ -341,30 +705,19 @@ void NoteProgram(const std::vector<uint32_t>& program) {
     uint64_t hash = ProgramHash(program);
     std::lock_guard<std::mutex> l(g_lock);
     if (!g_programs.insert(hash).second) return;
-    if (!g_started) {
-        g_program_code[hash] = program;
-        return;
-    }
-    auto it = g_waiting.find(hash);
-    if (it == g_waiting.end()) return;
-    for (const Record& r : it->second) {
-        Job j;
-        j.r = r;
-        j.program = program;
-        Queue(std::move(j));
-    }
-    g_waiting.erase(it);
+    if (g_program_code.emplace(hash, program).second) StoreProgram(hash, program);
+    if (g_started) QueueKnownPrograms();
 }
 
-void RecordPixel(uint64_t shader, const PixelKey& key) {
+uint64_t RecordPixel(uint64_t shader, const PixelKey& key) {
     Record r;
     r.kind = kPixel;
     r.shader = shader;
     r.key_size = uint16_t(sizeof key);
-    Record_(r, &key);
+    return Record_(r, &key);
 }
 
-void RecordProgram(uint64_t shader, const std::vector<uint32_t>& program, uint16_t regs, uint64_t decode, bool sprite,
+uint64_t RecordProgram(uint64_t shader, const std::vector<uint32_t>& program, uint16_t regs, uint64_t decode, bool sprite,
                    bool quad) {
     Record r;
     r.kind = kProgram;
@@ -375,10 +728,10 @@ void RecordProgram(uint64_t shader, const std::vector<uint32_t>& program, uint16
     r.quad = quad;
     r.program_hash = ProgramHash(program);
     r.program_tokens = uint32_t(program.size());
-    Record_(r, nullptr);
+    return Record_(r, nullptr);
 }
 
-void RecordFixed(uint64_t shader, uint16_t regs, bool pretransformed, uint64_t decode, const FixedKey& key, bool quad) {
+uint64_t RecordFixed(uint64_t shader, uint16_t regs, bool pretransformed, uint64_t decode, const FixedKey& key, bool quad) {
     Record r;
     r.kind = kFixed;
     r.shader = shader;
@@ -387,7 +740,7 @@ void RecordFixed(uint64_t shader, uint16_t regs, bool pretransformed, uint64_t d
     r.pretransformed = pretransformed;
     r.quad = quad;
     r.key_size = uint16_t(sizeof key);
-    Record_(r, &key);
+    return Record_(r, &key);
 }
 
 }  // namespace warm

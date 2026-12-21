@@ -17,6 +17,7 @@
 #include "app/app.h"
 #include "audio/audio.h"
 #include "core/log.h"
+#include "gpu/backend.h"
 
 namespace app {
 
@@ -26,10 +27,29 @@ const char* kModes[] = {"fullscreen", "borderless", "windowed"};
 const char* kAspects[] = {"auto", "4:3", "16:9"};
 const char* kCutsceneZooms[] = {"off", "fit", "fill"};
 const char* kAntiAliasing[] = {"off", "fxaa", "smaa"};  // Settings::anti_aliasing
+// by Renderer
+const char* kRenderers[] = {"d3d11", "d3d12", "vulkan"};
+
+// settings files before the renderer key had direct3d = 11 or 12
+Renderer ParseRenderer(const toml::table& t, Renderer fallback) {
+    std::string name = t["renderer"].value_or(std::string());
+    for (uint32_t i = 0; i < std::size(kRenderers); i++) {
+        if (name == kRenderers[i]) return Renderer(i);
+    }
+    if (auto old = t["direct3d"].value<int64_t>()) return *old == 11 ? Renderer::D3D11 : Renderer::D3D12;
+    return fallback;
+}
 
 std::filesystem::path File() { return ExeDir() / kGame.settings; }
 
 }  // namespace
+
+// Direct3D 12 wherever it runs, Wine and Proton included: this port's frame interpolation, widescreen fit, render
+// scale, anti-aliasing and capture are Direct3D 12's so far (upstream picks Vulkan on Wine, which runs it natively).
+// The Vulkan renderer is chosen by hand (GRAPHICS > RENDERER)
+Renderer DefaultRenderer() {
+    return gpu::D3D12Supported() ? Renderer::D3D12 : Renderer::D3D11;
+}
 
 Settings& Get() {
     static Settings s;
@@ -52,20 +72,29 @@ void Load() {
     s.render_percent = t["render_percent"].value_or(s.render_percent);
     s.fps_cap = t["fps_cap"].value_or(s.fps_cap);
     s.vsync = t["vsync"].value_or(s.vsync);
+    s.hdr_output = t["hdr_output"].value_or(s.hdr_output);
     s.aniso = t["anisotropic_filtering"].value_or(s.aniso);
     std::string aa = t["anti_aliasing"].value_or(std::string(kAntiAliasing[s.anti_aliasing % 3]));
     for (uint32_t i = 0; i < 3; i++)
         if (aa == kAntiAliasing[i]) s.anti_aliasing = i;
     s.msaa = t["msaa"].value_or(s.msaa);
     if (s.msaa != 2 && s.msaa != 4 && s.msaa != 8) s.msaa = 1;
+    s.renderer = ParseRenderer(t, s.renderer);
     s.custom_textures = t["custom_textures"].value_or(s.custom_textures);
     s.generated_textures = t["generated_textures"].value_or(s.generated_textures);
+    s.precreate_pipelines = t["precreate_pipelines"].value_or(s.precreate_pipelines);
+    s.native_texel_passes = t["native_texel_passes"].value_or(s.native_texel_passes);
     s.ui_bilinear = t["ui_filter"].value_or(std::string(s.ui_bilinear ? "bilinear" : "original")) == "bilinear";
     s.dump_textures = t["dump_textures"].value_or(s.dump_textures);
     s.texture_dump_format = std::min(t["texture_dump_format"].value_or(s.texture_dump_format), 1u);
     s.join_ip = t["join_ip"].value_or(s.join_ip);
     s.game_path = t["game_path"].value_or(s.game_path);
     s.audio_output = std::min(t["audio_output"].value_or(s.audio_output), audio::kOutputMono);
+    s.console_distance = t["distance_curve"].value_or(std::string(s.console_distance ? "console" : "simple")) != "simple";
+    s.sub_lowpass = t["sub_lowpass"].value_or(s.sub_lowpass);
+    s.console_voice = t["voice_levels"].value_or(std::string(s.console_voice ? "console" : "simple")) != "simple";
+    s.console_reverb = t["reverb"].value_or(std::string(s.console_reverb ? "console" : "simple")) != "simple";
+    s.console_hrtf = t["audio_3d"].value_or(std::string(s.console_hrtf ? "console_hrtf" : "simple")) != "simple";
     std::string aspect = t["aspect_ratio"].value_or(std::string(kAspects[s.aspect]));
     for (uint32_t i = 0; i < 3; i++)
         if (aspect == kAspects[i]) s.aspect = i;
@@ -92,24 +121,34 @@ toml::table Table() {
                   {"render_percent", int64_t(s.render_percent)},
                   {"fps_cap", int64_t(s.fps_cap)},
                   {"vsync", s.vsync},
+                  {"hdr_output", s.hdr_output},
                   {"anisotropic_filtering", int64_t(s.aniso)},
                   {"anti_aliasing", kAntiAliasing[s.anti_aliasing % 3]},
                   {"msaa", int64_t(s.msaa)},
+                  {"renderer", kRenderers[uint32_t(s.renderer)]},
                   {"custom_textures", s.custom_textures},
                   {"generated_textures", s.generated_textures},
+                  {"native_texel_passes", s.native_texel_passes},
+                  {"precreate_pipelines", s.precreate_pipelines},
                   {"ui_filter", s.ui_bilinear ? "bilinear" : "original"},
                   {"dump_textures", s.dump_textures},
                   {"texture_dump_format", int64_t(s.texture_dump_format)},
                   {"join_ip", s.join_ip},
                   {"game_path", s.game_path},
                   {"audio_output", int64_t(s.audio_output)},
+                  {"distance_curve", s.console_distance ? "console" : "simple"},
+                  {"audio_3d", s.console_hrtf ? "console_hrtf" : "simple"},
+                  {"reverb", s.console_reverb ? "console" : "simple"},
+                  {"voice_levels", s.console_voice ? "console" : "simple"},
+                  {"sub_lowpass", s.sub_lowpass},
                   {"aspect_ratio", kAspects[std::min(s.aspect, kAspect16x9)]},
                   {"ultrawide", s.ultrawide},
                   {"frame_interpolation", s.frame_interpolation},
                   {"cutscene_zoom", kCutsceneZooms[std::min(s.cutscene_zoom, kCutsceneFill)]}};
+    // a game option under a runtime key is the one kept
     for (const Option& o : kGame.options) {
-        if (o.flag) t.insert(o.key, *o.flag);
-        else t.insert(o.key, int64_t(*o.value));
+        if (o.flag) t.insert_or_assign(o.key, *o.flag);
+        else t.insert_or_assign(o.key, int64_t(*o.value));
     }
     if (kGame.save) kGame.save(&t);
     return t;
@@ -194,6 +233,13 @@ float DisplayAspect() {
 }
 
 float WidenFactor() { return kGame.widens_3d ? DisplayAspect() * 0.75f : 1.0f; }
+
+// upstream's name for the shown frame's shape: the title's own hook, else DisplayAspect (the ultrawide setting and
+// a title that widens its own 3D included), so every renderer shows the same shape
+float FrameAspect() {
+    if (kGame.frame_aspect) return kGame.frame_aspect();
+    return DisplayAspect();
+}
 
 float RenderScale(uint32_t guest_height) {
     float h = CachedOutput().height * (Get().render_percent / 100.0f);

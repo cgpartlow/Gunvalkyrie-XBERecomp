@@ -1,6 +1,6 @@
 # Gunvalkyrie - XBE Recomp
 
-An unofficial native PC port of the original Xbox version of Gunvalkyrie (Smilebit, 2002), made with static recompilation and built as a 64-bit Windows executable. The game's x86 code is translated to C++ ahead of time. The Xbox kernel, Direct3D and DirectSound calls are implemented on Windows. Everything is drawn with Direct3D 12 and played through XAudio2.
+An unofficial native PC port of the original Xbox version of Gunvalkyrie (Smilebit, 2002), made with static recompilation and built as a 64-bit Windows executable. The game's x86 code is translated to C++ ahead of time. The Xbox kernel, Direct3D and DirectSound calls are implemented on Windows. Everything is drawn with Direct3D 12 (or, for testing, Vulkan) and played through XAudio2.
 
 This port is made with the [Xbox XBE Recomp](https://github.com/TGP482/XboxXBE-Recomp) tool by TGP482.
 
@@ -40,8 +40,8 @@ Press **F1**, or **Back + Start** on a controller, at any time, or choose **PC G
 
 | Page | Settings |
 |---|---|
-| **DISPLAY** | Aspect ratio, ultrawide, HUD, cutscene zoom, display mode, resolution, frame rate cap, frame interpolation, V-Sync, FPS counter, mouse cursor, skip logos |
-| **GRAPHICS** | Render scale, texture filtering, UI filter (the HUD, menus and text sharp or smoothed), anti-aliasing (FXAA, SMAA), MSAA, upscaled UI, UI font, build upscaled UI, replacement textures, texture dumping |
+| **DISPLAY** | Aspect ratio, ultrawide, HUD, cutscene zoom, display mode, resolution, frame rate cap, frame interpolation, V-Sync, HDR output, FPS counter, mouse cursor, skip logos |
+| **GRAPHICS** | Renderer, render scale, texture filtering, UI filter (the HUD, menus and text sharp or smoothed), anti-aliasing (FXAA, SMAA), MSAA, upscaled UI, UI font, build upscaled UI, replacement textures, texture dumping |
 | **SOUND** | Audio output |
 | **CONTROLS** | Modern controls, the left stick strafing or turning, look sensitivity, invert the right stick's up and down (the camera and aim), keyboard and mouse on or off, mouse sensitivity, invert the mouse's up and down |
 | **KEYS** | The keyboard's and mouse's bindings: two keys (or mouse buttons, or the wheel) for each of the controller's buttons and stick directions, and for the quick menu |
@@ -123,8 +123,35 @@ The menus, HUD, loading screens, briefings and the menu font can be upscaled 4x 
 ### Anti-Aliasing
 The console drew without any. **GRAPHICS > ANTI-ALIASING** smooths edges over the finished frame, at its rendered size before it is scaled to the window, as in the Links 2004 port: **FXAA** (fast, a little soft) or **SMAA** (sharper, a little slower). **GRAPHICS > MSAA** (2x, 4x, 8x) draws the screen's 3D and HUD with several samples a pixel: true geometry anti-aliasing for the edges of the level, the characters and the enemies. MSAA and FXAA or SMAA can be used together. With MSAA, edges cut out of a texture (leaves, grates) stay as they are; FXAA or SMAA smooths those. MSAA takes effect from the next frame and costs more the higher it goes, at high render scales most of all.
 
+### HDR Output
+On a display with Windows HDR on, **DISPLAY > HDR OUTPUT** (on by default) shows the game as HDR10, at the brightness Windows gives SDR content, so it looks as it does in SDR without Windows' own conversion washing it out. Off, or with Windows HDR off, the game is shown in SDR. From TGP482's Xbox XBE Recomp.
+
+### Renderer
+**GRAPHICS > RENDERER** switches between Direct3D 12 (the default) and Vulkan while the game runs. The Vulkan renderer is TGP482's, new upstream, with this port's frame interpolation, widescreen fit of the HUD and menus, wide render scale, FXAA and SMAA, UI filter, shader cache and debug captures (between frames too) brought to it. It is here for testing: MSAA is not in it yet, and it has not been played as much as Direct3D 12. On the Steam Deck it may run better than Direct3D 12 through Proton. A PC without Direct3D 12 falls back to Direct3D 11, which has none of this port's renderer features.
+
 ### Shader Cache
 Shaders are compiled once and kept in `shader_cache` beside the exe, so a scene only stutters the first time it is ever seen, not every time the game starts. The port also keeps `shaders.list` beside the exe, a list of how each shader the game has needed is made (recipes, none of the game's code). On start, the shaders your cache lacks are compiled in the background while the game boots. A release built with `release.bat` includes the list, so a new install compiles them before they are first needed. From the Links 2004 port.
+
+Every shader in the list is made or loaded at start, including those of stages you haven't reached this session, so gameplay doesn't stop to compile. For that the game keeps its own copy of each vertex program it has loaded in `shader_cache\programs.dat` (never in `shaders.list` or a release).
+
+The cache cleans itself up: once every listed shader has been made or loaded, cache files unused for two weeks are deleted. Those are only shaders from an older version of the port (an update gives every shader a new file) or from the renderer you haven't used in two weeks; the game's current shaders are loaded at every start, so they are never old. If `shaders.list` names vertex programs this PC hasn't loaded yet (from another PC's list), clean-up waits until it has. The log says what was removed.
+
+While shaders your cache lacks are compiling, from start until your first stage begins (and on the title screen any time after), **COMPILING SHADERS 42%** shows top left in the FPS counter's style (under the counter when it is on). It goes when they are done.
+
+**Playing on more than one PC** (a desktop and a Steam Deck, say): copy each PC's `shaders.list` into a `shader_lists` folder beside the exe on the others, renamed so they don't clash (`deck.list`, `desktop.list`; any name ending in `.list`). At start, the recipes your own `shaders.list` lacks are added to it and compiled in the background. The copies can stay there; read again they add nothing. Do it both ways and every PC ends up with the same list. Copy `shaders.list` only, not `shader_cache`: each PC compiles for its own GPU and driver. A list from another version of the port is left out (the log says so).
+
+**Pipelines.** A shader isn't the whole story: before a draw, the GPU's driver combines its shaders with how it blends, tests depth and reads its vertices into a *pipeline*, and compiling one can take as long as a shader. The driver keeps its own cache, so on Windows this usually only shows the first time. On Linux (Proton) and on the Steam Deck it shows more, because Proton translates and compiles each pipeline again. So the port also keeps `pipelines.list` beside the exe, a list of every pipeline the game has needed (render states and shader names, none of the game's code), and once the shaders are ready at start it makes every listed pipeline in the background, so a stage's first frame doesn't wait for them. If that takes a while (the driver compiling them rather than taking them from its own cache, as on a first start), the **COMPILING SHADERS** notice counts them too. The list names each pipeline's shaders by their recipe in `shaders.list`, so it keeps working after a port update that changes how shaders are generated: the shaders are rebuilt from their recipes, then the pipelines from those. Keep the two files together. Another PC's `pipelines.list` dropped into `shader_lists` (renamed, e.g. `deck_pipelines.list`) is merged the same way as its `shaders.list`; copy both. A release includes the list. A list works for any MSAA setting: one made with MSAA off still covers a PC that plays with 8x, and the other way round. Direct3D 12 renderer only (the Vulkan renderer keeps its own pipeline cache). To make each pipeline only when first needed, as before, set `precreate_pipelines = false` in the settings file.
+
+### Sound
+3D sounds (shots, enemies, explosions) fade with distance as on the console: by the console's own DirectSound curve and the rolloff factor the game gives each sound (0.1), so nothing fades before ten times a sound's near distance. 0.9.5 ignored the rolloff factor, which left most 3D sounds and their reverb several dB too quiet. **DEBUG > 3D DISTANCE** switches between **CONSOLE** (default) and **SIMPLE** (as in 0.9.5) to compare.
+
+3D sounds are placed by the console's own HRTF: the filters the game's DirectSound library gives the Xbox's audio chip, read from the game itself, one pair for every 3 degrees round the listener. A sound to one side is louder and brighter in the near ear and reaches the far ear later, and the filters also set a 3D sound's level, as on the console (a shot straight ahead is about 8 dB under what 0.9.5 played). **DEBUG > 3D AUDIO** switches between **CONSOLE HRTF** (default) and **SIMPLE** (the delay between the ears alone, as in 0.9.5).
+
+The reverb is set up by the game's own DirectSound library code, as on the console. That includes the console's long tail: the library sizes its reverb for delay lines a quarter of their real length, so in the missions a sound rings for about 6.5 seconds where the game asks for 1.65 (0.9.5 rang for 1.6). **DEBUG > REVERB** switches between **CONSOLE** (default) and **SIMPLE** (as in 0.9.5); the change is heard from the next room the game sets, such as a stage's start.
+
+On 5.1 the sub channel carries only bass, below 120 Hz, as on the console, whose 5.1 always went out through its Dolby Digital encoder, which limits the sub to that. **DEBUG > 5.1 SUB** switches between **CONSOLE (120 HZ)** (default) and **FULL RANGE** (as in 0.9.5). Stereo and mono leave the sub out, as the console does.
+
+These switches are for checking the port's sound against the console: they sit in the DEBUG page because playing normally, you want CONSOLE on all of them.
 
 ### Debug Mode
 For reporting a visual glitch: start the game with `run_debug.bat` (in the repository, or beside the exe in a release) instead of the exe. The top right shows **DEBUG MODE  F3: CAPTURE  F4: MARK  F5: AUTO CAPTURE** and a clock, the time since the game started (12:34.5 is 12 minutes 34.5 seconds). It is the log's own clock: each line of `logs\gunvalkyrie.log` starts with the same time in seconds.
@@ -132,6 +159,7 @@ For reporting a visual glitch: start the game with `run_debug.bat` (in the repos
 - **F3** captures the next frame into `capture\HHMMSS` beside the exe: every draw and its state (`frame.txt`), the shaders made for them, each render target as the frame moves between them and the textures used, as images. **CAPTURED AT 12:34.5** confirms it, and the log gets a line with that time. With frame interpolation on it also saves the frames drawn between: `before.bmp` (the frame before), `between_1.bmp` on, then `final.bmp`, and `frame.txt` ends with what each draw was drawn part way from.
 - **F5** turns automatic captures on or off, for a glitch too quick to press F3 for: while on (**AUTO CAPTURE ON** at the top right), each press of fire, boost or dash, on the controller or the keyboard and mouse, captures three frames a fifth of a second apart (folders `HHMMSS`, then `HHMMSS_2` on within the same second).
 - **F4** marks a moment without capturing, for a bug that is not a single frame (a sound, a stutter, a wrong path): **MARK 1 AT 12:34.5**, and a numbered line in the log with that time.
+- **DEBUG > AUDIO CAPTURE** in the quick menu records the sound until it is turned off again, into `capture\HHMMSS_speakers.wav` (the six speakers), `HHMMSS_stereo.wav` (folded to two as a stereo device hears it) and `HHMMSS_bins.wav` (the 3D sounds and the reverb's input, before the console's effects). Starting the game with `--capture-audio` records from the first sound until the game closes. For comparing the port's sound with a recording of the console's or an emulator's.
 
 Zip the capture folder with `logs\gunvalkyrie.log` to report a glitch, with the times you noted.
 
@@ -152,8 +180,17 @@ Settings are kept in `settings.toml` beside the exe and can be edited while the 
 | `generated_textures` | `true` uses the upscaled UI once built (default), `false` the game's own |
 | `ui_typeface` | `true` the upscaled menu font's letters from its typeface (default), `false` its own |
 | `ui_filter` | `"original"` the HUD, menus and text as the game filters them, sharp texels (default), `"bilinear"` smoothed |
+| `renderer` | `"d3d12"` (default), `"vulkan"` (for testing, no MSAA yet, see Renderer), `"d3d11"` (the fallback without Direct3D 12) |
+| `hdr_output` | `true` HDR10 on a display with Windows HDR on (default), `false` SDR |
 | `anti_aliasing` | `"off"` (default), `"fxaa"` or `"smaa"`, over the finished frame |
 | `msaa` | samples per pixel the screen is drawn with: `1` (off, default), `2`, `4` or `8` |
+| `native_texel_passes` | `true` keeps the small images the game works out from its own data, texel for texel, at the console's resolution (default: Naglfar's Pit's ripples, which drawn at the render scale tile the water with squares), `false` draws them at the render scale with everything else |
+| `precreate_pipelines` | `true` makes the pipelines in `pipelines.list` in the background at start (default), `false` each one when a draw first needs it |
+| `reverb` | the reverb's settings: `"console"` from the game's own DirectSound library (default), `"simple"` worked out by the port, as in 0.9.5 |
+| `audio_3d` | how 3D sounds are placed: `"console_hrtf"` by the console's own HRTF filters (default), `"simple"` by the delay between the ears alone, as in 0.9.5 |
+| `sub_lowpass` | on 5.1, `true` the sub channel low-passed at 120 Hz as the console's Dolby Digital output carried it (default), `false` full range, as in 0.9.5 |
+| `voice_levels` | each sound's level as the console's voice processor holds it: `"console"` in its 1/64 dB steps, a change glided over 32 samples (default), `"simple"` exact, ramped across each mixing block, as in 0.9.5 |
+| `distance_curve` | how 3D sounds fade with distance: `"console"` by the console's own curve and the game's rolloff factors (default), `"simple"` as in 0.9.5 |
 | `frame_interpolation` | `true` draws frames between the game's 60 a second up to `fps_cap` (default), `false` the game's own only |
 | `modern_controls` | `true` keeps the view and sight where the right stick leaves them, `false` as the console (default) |
 | `left_stick_strafe` | with modern controls, `true` the left stick strafes and the right stick turns (default), `false` the left stick turns as the console |
@@ -185,7 +222,7 @@ Run `build.bat`. The first build recompiles the whole game and takes a while. Th
 - `fonts`: the quick menu's fonts and the menu font's typeface: Okolaks (OFL 1.1) and IPAMincho (IPA Font License v1.0).
 - `src/game/hooks.cpp`: hooks that replace or patch the game's functions.
 - `src/game/widescreen.cpp`: the widescreen projection and culling hooks.
-- `sdk`: TGP482's Xbox XBE Recomp (upstream of 8 November 2026), plus `sdk/xdk/4134`, the XDK 4134 layout and signatures made for this game, and the runtime changes listed in [PORTING.md](PORTING.md).
+- `sdk`: TGP482's Xbox XBE Recomp (upstream of 20 December 2026), plus `sdk/xdk/4134`, the XDK 4134 layout and signatures made for this game, and the runtime changes listed in [PORTING.md](PORTING.md).
 
 ## Credits
 - [TGP482](https://github.com/TGP482) for [Xbox XBE Recomp](https://github.com/TGP482/XboxXBE-Recomp), the recompiler and runtime this port is built on.

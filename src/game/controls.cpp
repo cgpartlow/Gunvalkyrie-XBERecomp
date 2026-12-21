@@ -104,11 +104,14 @@ float TakeMouse(bool across) {
     d = 0;
     return deg;
 }
-// modern controls' ways, which the keyboard and mouse always play with
-bool Modern() { return g_modern_controls || g_mouse_aim; }
+bool Attract();  // logos.cpp: the attract mode, whose demos play recorded keys
+// modern controls' ways, which the keyboard and mouse always play with; never in the attract mode's demos, which
+// play the console's controls from their recorded keys (with modern controls they went off their paths)
+bool Modern() { return (g_modern_controls || g_mouse_aim) && !Attract(); }
 bool LeftStrafe() { return g_left_strafe || g_mouse_aim; }
-// in play: a HUD part drew in the last 3 frames, and the in-game menu did not
-bool InPlay() { return FramesSinceHud() <= 3 && FramesSinceMenu() > 3; }
+// in play: a HUD part drew in the last 3 frames, and the in-game menu did not; not the attract mode's demos (the
+// mouse is not taken for them)
+bool InPlay() { return FramesSinceHud() <= 3 && FramesSinceMenu() > 3 && !Attract(); }
 
 namespace {
 
@@ -466,7 +469,7 @@ void FaceAhead(uint32_t body, uint32_t ctrl, uint32_t handler) {
 // head (the body's +0xE0), at the same distance, so the player stays where it was on screen. Only for the chase
 // camera: its eye near the head
 void CameraSet(X86Context& ctx, uint8_t*) {
-    if (!gv::g_mouse_aim || gv::FramesSinceHud() > 3) return;
+    if (!gv::g_mouse_aim || gv::FramesSinceHud() > 3 || gv::Attract()) return;
     uint32_t body = kernel::R32(kPlayer);
     if (!body || !mem::IsCommitted(body + 0xEC)) return;
     uint32_t eye = kernel::R32(ctx.esp + 4), at = kernel::R32(ctx.esp + 8);
@@ -510,7 +513,7 @@ bool PlayerCamera(uint32_t cam) {
 void CameraTurn(X86Context& ctx, uint8_t*) {
     if (!PlayerCamera(ctx.edi)) return;
     g_camera = ctx.edi;
-    if (!gv::g_mouse_aim) return;
+    if (!gv::g_mouse_aim || gv::Attract()) return;
     g_camera_step = F32(ctx.edi + 0x6DC);
     W32F(ctx.edi + 0x6DC, 1.0f);
 }

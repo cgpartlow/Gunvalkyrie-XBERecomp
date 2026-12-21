@@ -21,11 +21,16 @@ bool g_skip_logos = false;  // quick_settings.cpp / game_info.cpp: skip_logos
 namespace {
 constexpr uint32_t kProgress = 0x233D90;  // the progress block's pointer
 constexpr uint32_t kSkipped = 0xF1;       // past the step's 240: the task ends
+}  // namespace
 
+// the attract mode: its logos and its recorded demos (the progress block's +0x28 bit 2). The demos play the keys
+// recorded in reckey01 to 04.bin, so nothing of the PC's controls may touch them (controls.cpp)
 bool Attract() {
     uint32_t g = ::kernel::R32(kProgress);
     return g && mem::IsCommitted(g + 0x28) && (::kernel::R32(g + 0x28) & 2);
 }
+
+namespace {
 
 void Skip(uint32_t task) {
     static const bool forced = std::getenv("SKIPLOGOS") != nullptr;  // the harness

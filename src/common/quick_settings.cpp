@@ -19,6 +19,7 @@
 #include "app/app.h"
 #include "core/log.h"
 #include "audio/audio.h"
+#include "audio/capture.h"
 #include "common/pc_controls.h"
 #include "common/quick_menu.h"
 #include "common/ui_upscale.h"
@@ -165,6 +166,24 @@ void StepFrameInterpolation(int) { app::Get().frame_interpolation = !app::Get().
 std::string Vsync() { return OnOff(app::Get().vsync); }
 void StepVsync(int) { app::Get().vsync = !app::Get().vsync; }
 
+// HDR10 on a display with Windows HDR on (Settings::hdr_output); the renderer falls back to SDR elsewhere
+std::string HdrOutput() { return OnOff(app::Get().hdr_output); }
+void StepHdrOutput(int) { app::Get().hdr_output = !app::Get().hdr_output; }
+
+// the renderer, swapped while the game runs (gpu/render_thread.cpp); Direct3D 11 is only a fallback for a PC
+// without Direct3D 12, so the menu steps between 12 and Vulkan. Vulkan is upstream's with this port's renderer
+// features brought to it, MSAA not yet: for testing
+std::string RendererName() {
+    switch (app::Get().renderer) {
+        case app::Renderer::D3D11: return "DIRECT3D 11";
+        case app::Renderer::Vulkan: return "VULKAN (TESTING)";
+        default: return "DIRECT3D 12";
+    }
+}
+void StepRenderer(int) {
+    app::Get().renderer = app::Get().renderer == app::Renderer::Vulkan ? app::Renderer::D3D12 : app::Renderer::Vulkan;
+}
+
 std::string FpsCounter() { return OnOff(g_fps_counter); }
 void StepFpsCounter(int) { g_fps_counter = !g_fps_counter; }
 
@@ -288,6 +307,29 @@ void StepAudioOutput(int dir) {
                                               app::Get().audio_output, dir);
     audio::SetOutputMode(app::Get().audio_output);
 }
+// 3D voices' fade with distance: the XDK library's curve with the game's rolloff factors, or min / distance as in 0.9.5
+std::string Distance() { return app::Get().console_distance ? "CONSOLE" : "SIMPLE"; }
+void StepDistance(int) { app::Get().console_distance = !app::Get().console_distance; }
+// mono 3D voices placed by the console's own HRTF filters (sdk/runtime/audio/hrtf.h), or by the delay between the ears
+// alone as in 0.9.5
+std::string Audio3d() { return app::Get().console_hrtf ? "CONSOLE HRTF" : "SIMPLE"; }
+void StepAudio3d(int) { app::Get().console_hrtf = !app::Get().console_hrtf; }
+// the reverb's settings from the game's own DirectSound library (sdk/runtime/xdk/dsound.cpp LibraryReverb), or worked
+// out by the port as in 0.9.5; taken at the next room change (a stage's start)
+std::string Reverb() { return app::Get().console_reverb ? "CONSOLE" : "SIMPLE"; }
+void StepReverb(int) { app::Get().console_reverb = !app::Get().console_reverb; }
+// voice levels in the voice processor's 1/64 dB steps, glided over its 32-sample frame (sdk/runtime/xdk/dsound.cpp
+// RegisterLevel), or exact and ramped across each mixing block as in 0.9.5
+std::string VoiceLevels() { return app::Get().console_voice ? "CONSOLE" : "SIMPLE"; }
+void StepVoiceLevels(int) { app::Get().console_voice = !app::Get().console_voice; }
+// on 5.1 the sub channel low-passed at 120 Hz, as the console's Dolby Digital output carried it
+// (sdk/runtime/audio/xaudio2.cpp), or full range as in 0.9.5
+std::string SubLowpass() { return app::Get().sub_lowpass ? "CONSOLE (120 HZ)" : "FULL RANGE"; }
+void StepSubLowpass(int) { app::Get().sub_lowpass = !app::Get().sub_lowpass; }
+// the mix recorded into capture\ beside the exe (sdk/runtime/audio/capture.h), for setting beside a recording of the
+// console's
+std::string AudioCapture() { return audio::capture::On() ? "RECORDING" : "OFF"; }
+void StepAudioCapture(int) { audio::capture::Toggle(); }
 
 // the menus, HUD and font upscaled 4x on this PC (ui_upscale.cpp): on and off once built, and building them
 std::string UpscaledUi() { return UpscaledUiBuilt() ? OnOff(app::Get().generated_textures) : "NOT BUILT"; }
@@ -323,11 +365,13 @@ const std::vector<QuickPage>& QuickPages() {
           {"FRAME RATE CAP", FrameRate, StepFrameRate},
           {"FRAME INTERPOLATION", FrameInterpolation, StepFrameInterpolation},
           {"V-SYNC", Vsync, StepVsync},
+          {"HDR OUTPUT", HdrOutput, StepHdrOutput},
           {"FPS COUNTER", FpsCounter, StepFpsCounter},
           {"MOUSE CURSOR", MouseCursor, StepMouseCursor},
           {"SKIP LOGOS", SkipLogos, StepSkipLogos}}},
         {"GRAPHICS",
-         {{"RENDER SCALE", RenderScale, StepRenderScale},
+         {{"RENDERER", RendererName, StepRenderer},
+          {"RENDER SCALE", RenderScale, StepRenderScale},
           {"TEXTURE FILTER", TextureFilter, StepTextureFilter},
           {"UI FILTER", UiFilter, StepUiFilter},
           {"ANTI-ALIASING", AntiAliasing, StepAntiAliasing},
@@ -352,7 +396,14 @@ const std::vector<QuickPage>& QuickPages() {
         {"BUTTONS", {}, PageKind::Buttons},
         {"DEBUG",
          {{"STAGE SELECT", StageSelect, StepStageSelect},
-          {"TO PLAY IT", StageHow, StepNothing}}},
+          {"TO PLAY IT", StageHow, StepNothing},
+          {"AUDIO CAPTURE", AudioCapture, StepAudioCapture},
+          // the sound's accuracy work, each against what 0.9.5 did: CONSOLE is the game as the console plays it
+          {"3D DISTANCE", Distance, StepDistance},
+          {"3D AUDIO", Audio3d, StepAudio3d},
+          {"REVERB", Reverb, StepReverb},
+          {"VOICE LEVELS", VoiceLevels, StepVoiceLevels},
+          {"5.1 SUB", SubLowpass, StepSubLowpass}}},
     };
     return pages;
 }

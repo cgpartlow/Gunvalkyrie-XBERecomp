@@ -399,4 +399,15 @@ ID3D12Resource* PostAA::Apply(Context& c, ID3D12Resource* src, DXGI_FORMAT& fmt,
     return out;
 }
 
+namespace aa {
+const char* FxaaSource() { return kFxaaHlsl; }
+const char* SmaaSource(int pass) {
+    const char* p = pass == 0 ? kSmaaEdgesPass : pass == 1 ? kSmaaWeightsPass : kSmaaBlendPass;
+    return gpu::SmaaSource(p).c_str();
+}
+Lookup AreaLookup() { return {areaTexBytes, AREATEX_WIDTH, AREATEX_HEIGHT, 2}; }
+Lookup SearchLookup() { return {searchTexBytes, kSearchWidth, kSearchHeight, 1}; }
+const char* ModeName(uint32_t mode) { return gpu::ModeName(mode); }
+}  // namespace aa
+
 }  // namespace gpu

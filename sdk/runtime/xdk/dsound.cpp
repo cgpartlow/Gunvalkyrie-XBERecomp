@@ -10,34 +10,52 @@
 #include <optional>
 #include <vector>
 
+#include "app/app.h"
 #include "audio/audio.h"
+#include "audio/capture.h"
+#include "audio/hrtf.h"
 #include "xbe/xbe.h"
+#include "xdk/dsound.h"
 #include "xdk/hle.h"
 #include "xdk/dsp_image.h"
 #include "xdk/layout.h"
 
+// the XDK library's I3DL2 listener conversion (LibraryReverb), 0 where a title's config names none
+#ifndef SYM_DSound_I3DL2Lines
+#define SYM_DSound_I3DL2Lines FFFFFF49
+#define HAS_DSound_I3DL2Lines 0
+#endif
+#ifndef SYM_DSound_I3DL2Convert
+#define SYM_DSound_I3DL2Convert FFFFFF4A
+#define HAS_DSound_I3DL2Convert 0
+#endif
+// the XDK library's HRTF filter table (audio/hrtf.h), 0 where a title's config names none
+#ifndef SYM_DSound_HrtfFilters
+#define SYM_DSound_HrtfFilters 0
+#define HAS_DSound_HrtfFilters 0
+#endif
 #ifndef SYM_IDirectSound_AddRef
-#define SYM_IDirectSound_AddRef FFFFFF23
+#define SYM_IDirectSound_AddRef FFFFFF43
 #define HAS_IDirectSound_AddRef 0
 #endif
 #ifndef SYM_IDirectSoundBuffer_SetConeAngles
-#define SYM_IDirectSoundBuffer_SetConeAngles FFFFFF24
+#define SYM_IDirectSoundBuffer_SetConeAngles FFFFFF44
 #define HAS_IDirectSoundBuffer_SetConeAngles 0
 #endif
 #ifndef SYM_IDirectSoundBuffer_SetConeOrientation
-#define SYM_IDirectSoundBuffer_SetConeOrientation FFFFFF25
+#define SYM_IDirectSoundBuffer_SetConeOrientation FFFFFF45
 #define HAS_IDirectSoundBuffer_SetConeOrientation 0
 #endif
 #ifndef SYM_IDirectSoundBuffer_SetConeOutsideVolume
-#define SYM_IDirectSoundBuffer_SetConeOutsideVolume FFFFFF26
+#define SYM_IDirectSoundBuffer_SetConeOutsideVolume FFFFFF46
 #define HAS_IDirectSoundBuffer_SetConeOutsideVolume 0
 #endif
 #ifndef SYM_IDirectSoundBuffer_SetDistanceFactor
-#define SYM_IDirectSoundBuffer_SetDistanceFactor FFFFFF27
+#define SYM_IDirectSoundBuffer_SetDistanceFactor FFFFFF47
 #define HAS_IDirectSoundBuffer_SetDistanceFactor 0
 #endif
 #ifndef SYM_IDirectSoundBuffer_SetRolloffFactor
-#define SYM_IDirectSoundBuffer_SetRolloffFactor FFFFFF28
+#define SYM_IDirectSoundBuffer_SetRolloffFactor FFFFFF48
 #define HAS_IDirectSoundBuffer_SetRolloffFactor 0
 #endif
 using namespace kernel;
@@ -190,6 +208,22 @@ X86Func* Find(uint32_t guest);
 #define SYM_DirectSoundGetSampleTime FFFFFF22
 #define HAS_DirectSoundGetSampleTime 0
 #endif
+#ifndef SYM_CDirectSoundStream_SetMode
+#define SYM_CDirectSoundStream_SetMode FFFFFF23
+#define HAS_CDirectSoundStream_SetMode 0
+#endif
+#ifndef SYM_CDirectSoundStream_SetConeAngles
+#define SYM_CDirectSoundStream_SetConeAngles FFFFFF24
+#define HAS_CDirectSoundStream_SetConeAngles 0
+#endif
+#ifndef SYM_CDirectSoundStream_SetConeOrientation
+#define SYM_CDirectSoundStream_SetConeOrientation FFFFFF25
+#define HAS_CDirectSoundStream_SetConeOrientation 0
+#endif
+#ifndef SYM_CDirectSoundStream_SetConeOutsideVolume
+#define SYM_CDirectSoundStream_SetConeOutsideVolume FFFFFF26
+#define HAS_CDirectSoundStream_SetConeOutsideVolume 0
+#endif
 
 namespace {
 
@@ -224,7 +258,7 @@ constexpr uint32_t kMaxChannels = 8;
 constexpr uint32_t kLeftEar = kMaxChannels;
 constexpr uint32_t kRightEar = kMaxChannels + 1;
 constexpr uint32_t kRows = kMaxChannels + 2;
-constexpr uint32_t kEarLength = 64;  // past the longest interaural delay, 31 samples
+constexpr uint32_t kEarLength = 128;  // past the longest interaural delay and an HRTF filter behind it (a power of 2)
 
 // gain of each row on each mix bin
 struct Gains {
@@ -245,6 +279,7 @@ struct Voice {
     bool playing = false, looping = false, paused = false;
     bool sync = false;  // held until IDirectSound_SynchPlayback
     bool active = false, ending = false;  // stream: took a packet since it went quiet, quiet again once they run out
+    bool stopped = false;                 // stream: dsound::StopStream, until its next flush
     double pos = 0;  // frames
     uint32_t freq = 0;
     // stream
@@ -267,12 +302,16 @@ struct Voice {
     float room_rolloff = 0;
     float obstruction_mb = 0, occlusion_mb = 0;
     float p[3] = {}, min_dist = 1, max_dist = 1e9f;
+    float rolloff = 1;  // SetRolloffFactor: DS3D_DEFAULTROLLOFFFACTOR until the title sets one
     Gains gain = {};  // the last block's gains, the next block ramps from them
     bool has_gain = false;
     // a mono 3D voice's interaural delay in samples and its recent samples
     float itd = 0;
     float ear[kEarLength] = {};
     uint32_t ear_pos = 0;
+    // the console's HRTF (audio/hrtf.h): the filter played, the one before it while the change fades, the fade's
+    // samples so far
+    int hrtf = -1, hrtf_before = -1, hrtf_fade = audio::hrtf::kGlide;
     // ADPCM block cache: the block read last and the one read before it, a frame between two blocks reads both
     int64_t block[2] = {-1, -1};
     uint8_t last = 0;  // decoded[last] holds block[last]
@@ -286,6 +325,12 @@ struct Done {
 std::recursive_mutex g_lock;
 std::map<uint32_t, Voice> g_voices;
 float g_listener[3] = {}, g_front[3] = {0, 0, 1}, g_top[3] = {0, 1, 0};
+float g_listener_rolloff = 1;  // IDirectSound_SetRolloffFactor, the listener's: times each voice's
+bool g_full_hrtf = false;       // the title called DirectSoundUseFullHRTF
+
+// mono 3D voices through the console's HRTF filters: the title asked for them, its table loaded, and SOUND > 3D AUDIO
+// is on CONSOLE HRTF (on SIMPLE, by delay alone as before)
+bool HrtfOn() { return g_full_hrtf && audio::hrtf::Loaded() && app::Get().console_hrtf; }
 // Completed packets' callbacks, run as the XDK runs them: in DirectSoundDoWork on the title's thread, so they never
 // overlap the title's own stream code. A stream flushed or released runs its own at once, before it is gone.
 std::deque<Done> g_done;
@@ -419,7 +464,9 @@ uint32_t ChannelOfSlot(const Voice& v, uint32_t voice, uint32_t slot) {
 // crosstalk bins into speakers (GunValkyrie's through its crosstalk effect and mixers, the centre and sub as well),
 // and an I3DL2 source's room level (SetI3DL2Source) is its send to the reverb. Played on the front pair instead, the
 // title's 3D sounds had no reverb
-constexpr uint8_t k3dBins[5] = {kCrosstalkFrontLeft, kCrosstalkFrontRight, kCrosstalkBackLeft, kCrosstalkBackRight,
+// in the library's order (its default 3D mix bins, 0x19923C): the left ear's routes first, then the right's, then the
+// reverb send. A mono voice plays them all; SplitEars gives each its ear
+constexpr uint8_t k3dBins[5] = {kCrosstalkFrontLeft, kCrosstalkBackLeft, kCrosstalkFrontRight, kCrosstalkBackRight,
                                 kI3dl2};
 constexpr uint32_t k3dCount = 5;
 
@@ -523,9 +570,25 @@ float BackShare(float azimuth, float elevation, float dist) {
     return back;
 }
 
-// distance attenuation, 1.0 inside the min distance: min / distance, or the voice's rolloff curve
+// The distance attenuation of the XDK 4134 library (DirectSound's 3D pass at 0x1921C7 in GunValkyrie's XBE, the
+// level conversion at 0x191F28), in mB: R the listener's rolloff factor times the voice's; none within the min
+// distance or when R is not above 0; between the min and max distances x = d / min * R; from the max on
+// x = (max / min - 1) * R + 1; then -2000 log10(x), truncated, and none while x is under 1. Unlike DirectSound's
+// textbook curve, min / (min + R (d - min)), a rolloff under 1 leaves the near field alone: with GunValkyrie's 0.1 nothing
+// fades before ten times the min distance. The room send takes the same level (0x19393B adds it to lRoom)
+float LibraryAttenuation(const Voice& v, float dist) {
+    float r = g_listener_rolloff * v.rolloff;
+    if (dist <= v.min_dist || r <= 0 || v.min_dist <= 0) return 1;
+    float x = dist < v.max_dist ? dist / v.min_dist * r : (v.max_dist / v.min_dist - 1) * r + 1;
+    if (x < 1) return 1;
+    return Db(int32_t(-2000 * std::log10(x)));
+}
+
+// distance attenuation, 1.0 inside the min distance: the library's curve (above), or with SOUND > 3D DISTANCE on
+// SIMPLE as before it, min / distance; or the voice's rolloff curve
 float Attenuation(const Voice& v, float dist) {
     if (dist <= v.min_dist) return 1;
+    if (v.curve.empty() && app::Get().console_distance) return LibraryAttenuation(v, dist);
     if (v.curve.empty()) return v.min_dist / std::min(dist, v.max_dist);
     if (v.max_dist <= v.min_dist) return 1;
     // points spread evenly from min to max distance, 1.0 at min
@@ -566,6 +629,7 @@ Place DataPlace(const Voice& v) {
     at.centre = Db(int32_t(v.voice_data[kDataCentre]));
     at.azimuth = std::bit_cast<float>(v.voice_data[kDataAzimuth]);
     at.elevation = std::bit_cast<float>(v.voice_data[kDataElevation]);
+    at.room = Db(int32_t(v.voice_data[kDataRoom]));
     return at;
 }
 
@@ -588,7 +652,9 @@ Place Locate(const Voice& v) {
     const float* side = relative ? kRight : right;
     const float* top = relative ? kUp : g_top;
     at.azimuth = Azimuth(d, front, side);
-    at.elevation = Elevation(d, front, side, top);
+    // the 4134 library's angle step (0x1920F6) leaves the elevation at 0: its HRTF and its front and back split go by
+    // the azimuth alone
+    at.elevation = HrtfOn() ? 0.0f : Elevation(d, front, side, top);
     // a surround console splits the crosstalk pairs, a stereo one plays the front alone
     if (audio::IsSurround()) {
         float back = BackShare(at.azimuth, at.elevation, dist);
@@ -603,6 +669,8 @@ Place Locate(const Voice& v) {
                      : 1.0f;
     at.direct = Db(int32_t(std::lround(float(v.direct_mb) + v.obstruction_mb + v.occlusion_mb)));
     at.room = Db(int32_t(std::lround(float(v.room_mb) + v.occlusion_mb))) * roll;
+    // the library adds the distance level to the room's (0x19393B); SIMPLE keeps the send as it was
+    if (app::Get().console_distance) at.room *= at.att;
     return at;
 }
 
@@ -625,10 +693,36 @@ void SplitEars(Gains& g) {
     }
 }
 
+// The voice processor's level for a bin as the title's library sets it (0x1938E5, from each voice's commit at
+// 0x1943E6): the volume, the mix bin's volume and the bin's 3D terms added in mB as an attenuation, then times 64 over
+// 100 rounded down, at most 0xFFF, written into the voice's eight 12-bit bin volumes (0xFE820360 to 0xFE820368). A
+// register step is so 1/64 dB. 0xFFF is where the library puts DSBVOLUME_MIN, which DirectSound documents as silence:
+// taken here as silent (the chip's own curve isn't published).
+constexpr uint32_t kVolumeSteps = 64;   // register steps per dB
+constexpr uint32_t kVolumeMax = 0xFFF;  // the 12-bit field's top: silent
+float RegisterLevel(float gain) {
+    if (!(gain > 0)) return 0;
+    double mb = std::max(-2000.0 * std::log10(double(gain)), 0.0);
+    // the library's sum is whole mB; the float's from products, a hair either side, the 1e-4 keeps a whole one whole
+    double steps = std::floor(mb * kVolumeSteps / 100.0 + 1e-4);
+    if (steps >= kVolumeMax) return 0;
+    return float(std::pow(10.0, -steps / (20.0 * kVolumeSteps)));
+}
+
 Gains Levels(const Voice& v, const Place& at) {
     Gains g = SlotGains(v);
     for (auto& row : g.bin) {
         for (uint32_t b = 0; b < kBins; b++) row[b] *= BinScale(at, b);
+    }
+    // in the register's steps; the image's bin headroom is the mix buffer's, not the register's, so it is left out
+    if (app::Get().console_voice) {
+        bool image = dsp::Loaded();
+        for (auto& row : g.bin) {
+            for (uint32_t b = 0; b < kBins; b++) {
+                int shift = image ? g_bin_headroom[b] : 0;
+                row[b] = std::ldexp(RegisterLevel(std::ldexp(row[b], shift)), -shift);
+            }
+        }
     }
     if (at.on && v.channels == 1) SplitEars(g);
     if (!dsp::Loaded()) RouteWithoutImage(v, g);
@@ -641,22 +735,29 @@ Gains Levels(const Voice& v, const Place& at) {
     return g;
 }
 
-// a row's level on one bin, ramped across the block: levels follow the game once a frame, stepped a fast turn clicks
+// a row's level on one bin, glided to its new value: levels follow the game once a frame, stepped a fast turn clicks.
+// The chip tracks a voice's volume to a new value over time (xboxdevwiki, APU: Tracking) at a rate nothing public
+// gives and the library doesn't set (it writes only the voice and its volumes); our estimate is the chip's frame, 32
+// samples (xboxdevwiki: an APU frame is 32 samples). Without console_voice, across the whole block as before.
+constexpr uint32_t kVolumeGlide = 32;
 struct Lane {
     uint32_t row;
     uint32_t bin;
     float gain;
     float step;
+    float to;
+    uint32_t left;  // steps still to take
 };
 
 // the levels the block can hear; one zero at both ends of its ramp adds nothing to the mix
 std::vector<Lane> AudibleLanes(const Gains& from, const Gains& to, uint32_t frames) {
     std::vector<Lane> lanes;
+    uint32_t glide = app::Get().console_voice ? std::min(kVolumeGlide, frames) : frames;
     for (uint32_t r = 0; r < kRows; r++) {
         for (uint32_t b = 0; b < kBins; b++) {
             float a = from.bin[r][b];
             float z = to.bin[r][b];
-            if (a != 0 || z != 0) lanes.push_back({r, b, a, (z - a) / float(frames)});
+            if (a != 0 || z != 0) lanes.push_back({r, b, a, glide ? (z - a) / float(glide) : 0.0f, z, glide});
         }
     }
     return lanes;
@@ -666,6 +767,18 @@ std::vector<Lane> AudibleLanes(const Gains& from, const Gains& to, uint32_t fram
 void PushEar(Voice& v, float x) {
     v.ear[v.ear_pos % kEarLength] = x;
     v.ear_pos++;
+}
+// the two ears through an HRTF filter pair: each ear's taps over the recent samples, the far ear's from delay back
+void HrtfEars(const Voice& v, const audio::hrtf::Filter& f, float& left, float& right) {
+    static_assert(audio::hrtf::kTaps + audio::hrtf::kMaxDelay <= kEarLength);
+    uint32_t dl = uint32_t(std::max(f.delay, 0)), dr = uint32_t(std::max(-f.delay, 0));
+    float l = 0, r = 0;
+    for (int k = 0; k < audio::hrtf::kTaps; k++) {
+        l += f.left[k] * v.ear[(v.ear_pos - 1 - dl - uint32_t(k)) % kEarLength];
+        r += f.right[k] * v.ear[(v.ear_pos - 1 - dr - uint32_t(k)) % kEarLength];
+    }
+    left = l;
+    right = r;
 }
 float EarAt(const Voice& v, float delay) {
     float back = std::max(delay, 0.0f);
@@ -742,7 +855,7 @@ std::optional<Cursor> BufferFrame(Voice& v) {
     return at;
 }
 
-// adds the voice to the bins, frames of kBins interleaved, its levels ramped across the block
+// adds the voice to the bins, frames of kBins interleaved, its levels glided (AudibleLanes)
 void MixVoice(Voice& v, float* bins, uint32_t frames) {
     Place at = Locate(v);
     Gains target = Levels(v, at);
@@ -755,6 +868,22 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
     std::vector<Lane> lanes = AudibleLanes(v.gain, target, frames);
     bool ears = at.on && v.channels == 1;
     float itd_step = (itd - v.itd) / float(frames);
+    // the console's HRTF: the filter for the azimuth, a change faded over kGlide samples (one at a time: a change
+    // asked for mid fade waits for the next block)
+    bool hrtf = ears && HrtfOn();
+    if (hrtf) {
+        int pick = audio::hrtf::Pick(at.azimuth, audio::IsSurround());
+        if (v.hrtf < 0) {
+            v.hrtf = pick;
+            v.hrtf_fade = audio::hrtf::kGlide;
+        } else if (pick != v.hrtf && v.hrtf_fade >= audio::hrtf::kGlide) {
+            v.hrtf_before = v.hrtf;
+            v.hrtf = pick;
+            v.hrtf_fade = 0;
+        }
+    } else {
+        v.hrtf = -1;
+    }
     uint32_t channels = std::min<uint32_t>(v.channels, kMaxChannels);
     uint32_t read = ears ? 1u : 0u;  // the channels a lane plays, a bit each
     for (const Lane& lane : lanes) {
@@ -772,7 +901,20 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
             float x = Sample(v, cursor->data, cursor->f, int(c));
             row[c] = x + (Sample(v, cursor->next_data, cursor->next_f, int(c)) - x) * t;
         }
-        if (ears) {
+        if (hrtf) {
+            PushEar(v, row[0]);
+            float l, r;
+            HrtfEars(v, audio::hrtf::Get(v.hrtf), l, r);
+            if (v.hrtf_fade < audio::hrtf::kGlide) {
+                float bl, br;
+                HrtfEars(v, audio::hrtf::Get(v.hrtf_before), bl, br);
+                float w = float(++v.hrtf_fade) / float(audio::hrtf::kGlide);
+                l = bl + (l - bl) * w;
+                r = br + (r - br) * w;
+            }
+            row[kLeftEar] = l;
+            row[kRightEar] = r;
+        } else if (ears) {
             v.itd += itd_step;
             PushEar(v, row[0]);
             row[kLeftEar] = EarAt(v, v.itd);
@@ -780,7 +922,7 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
         }
         float* frame = bins + size_t(i) * kBins;
         for (Lane& lane : lanes) {
-            lane.gain += lane.step;
+            if (lane.left) lane.gain = --lane.left ? lane.gain + lane.step : lane.to;
             frame[lane.bin] += row[lane.row] * lane.gain;
         }
         v.pos += rate;
@@ -794,15 +936,19 @@ void Render(float* out, uint32_t frames) {
     bins.assign(size_t(frames) * kBins, 0.0f);
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     for (auto& [obj, v] : g_voices) {
-        if (v.paused || v.sync || (!v.stream && !v.playing)) continue;
+        if (v.paused || v.sync || v.stopped || (!v.stream && !v.playing)) continue;
         MixVoice(v, bins.data(), frames);
     }
+    // the 3D bins and the reverb send as the voices left them (audio/capture.h)
+    static_assert(kCrosstalkFrontLeft + 4 == kI3dl2);
+    audio::capture::Bins(bins.data(), kBins, kCrosstalkFrontLeft, 5, frames);
     if (dsp::Loaded()) dsp::Run(bins.data(), frames);
     // the speaker bins in their order, the output folds them for the device
     static_assert(kFrontLeft == 0 && kBackRight + 1 == audio::kChannels);
     for (uint32_t i = 0; i < frames; i++) {
         std::copy_n(&bins[size_t(i) * kBins], audio::kChannels, out + size_t(i) * audio::kChannels);
     }
+    audio::capture::Speakers(out, frames);
 }
 
 int64_t NowMs() {
@@ -863,6 +1009,29 @@ void SetBinVolumes(Voice& v, uint32_t mixbins) {
     uint32_t n = std::min<uint32_t>(R32(mixbins), 32), pairs = R32(mixbins + 4);
     for (uint32_t i = 0; i < n; i++) v.bin_mb[R32(pairs + i * 8) & 31] = int32_t(R32(pairs + i * 8 + 4));
 }
+// XDK 3911 mask: bit n is mix bin n, at full volume
+void SetBinMask(Voice& v, uint32_t mask) {
+    v.nbins = 0;
+    for (uint32_t bin = 0; bin < 32 && v.nbins < 8; bin++) {
+        if (!(mask >> bin & 1)) continue;
+        v.bin[v.nbins++] = uint8_t(bin);
+        v.bin_mb[bin] = 0;
+    }
+}
+// XDK 3911 volumes: one per bit of the mask, in bit order
+void SetBinMaskVolumes(Voice& v, uint32_t mask, uint32_t volumes) {
+    if (!volumes) return;
+    uint32_t k = 0;
+    for (uint32_t bin = 0; bin < 32; bin++) {
+        if (mask >> bin & 1) v.bin_mb[bin] = int32_t(R32(volumes + k++ * 4));
+    }
+}
+// the mix bins argument as this library passes it
+void SetBinsArg(Voice& v, uint32_t mixbins) {
+    if (XDK_MixBins_Mask) SetBinMask(v, mixbins);
+    else SetBins(v, mixbins);
+}
+constexpr uint32_t kMixBinVolumeArgs = XDK_MixBins_Mask ? 3 : 2;  // 3911 adds the volume array
 // The library copies only the dwords whose flag is set: 1 [1], 2 [2], 4 [3,4], 8 [5,6], 0x10 [7,8], 0x20 [9],
 // 0x40 [10,11], 0x80 [12,13]
 void ReadVoiceData(Voice& v, uint32_t data) {
@@ -915,7 +1084,7 @@ uint32_t NewBuffer(uint32_t desc, uint32_t out) {
     v.obj = obj;
     uint32_t flags = R32(desc + 4), bytes = R32(desc + 8);  // DSBUFFERDESC: size, flags, bytes, format, mix bins
     ReadFormat(v, R32(desc + 12));
-    SetBins(v, R32(desc + 16));
+    SetBinsArg(v, R32(desc + 16));
     v.is3d = flags & 0x10;  // DSBCAPS_CTRL3D
     v.headroom = DefaultHeadroom(flags);
     if (bytes) {
@@ -975,6 +1144,8 @@ static void AuditExports() {
         SYM(CDirectSoundStream_SetMinDistance), SYM(CDirectSoundStream_SetPosition), SYM(CDirectSoundStream_SetVelocity),
         SYM(CDirectSoundStream_SetI3DL2Source), SYM(IDirectSoundStream_SetEG),
         SYM(IDirectSound_CreateSoundStream), SYM(CDirectSoundStream_PauseEx), SYM(CDirectSoundStream_SetRolloffFactor),
+        SYM(CDirectSoundStream_SetMode), SYM(CDirectSoundStream_SetConeAngles), SYM(CDirectSoundStream_SetConeOrientation),
+        SYM(CDirectSoundStream_SetConeOutsideVolume),
         SYM(IDirectSoundBuffer_AddRef), SYM(IDirectSoundBuffer_GetVoiceProperties),
         SYM(IDirectSoundBuffer_Set3DVoiceData), SYM(IDirectSoundBuffer_Use3DVoiceData),
         SYM(IDirectSoundBuffer_SetPitch), SYM(IDirectSoundBuffer_SetLFO),
@@ -1019,7 +1190,19 @@ HLE_STDCALL(IDirectSound_Release, 1) { return 0; }
 // XDK 4134 titles reach the device's AddRef through this export. From yacineolivier-maker's XDK 4134 work for Jet Set
 // Radio Future (TGP482/XboxXBERecomp pull request 14), as are the buffer setters after SetLFO.
 HLE_STDCALL(IDirectSound_AddRef, 1) { return 1; }
-HLE_STDCALL(DirectSoundUseFullHRTF, 0) { return 0; }
+// the title's own filters (audio/hrtf.h), from its table in guest memory; without a table, 3D voices by delay alone
+HLE_STDCALL(DirectSoundUseFullHRTF, 0) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    if (g_full_hrtf) return 0;
+    uint32_t table = SYM(DSound_HrtfFilters);
+    constexpr uint32_t kBytes = audio::hrtf::kPairs * 64;
+    if (table && mem::IsCommitted(table) && mem::IsCommitted(table + kBytes - 1)) {
+        g_full_hrtf = audio::hrtf::Load(static_cast<const uint8_t*>(HostPtr(table)));
+    } else {
+        LOG_FIRST(1, "dsound: the title asks for the full HRTF, its config names no filter table: 3D voices by delay alone");
+    }
+    return 0;
+}
 // DirectSoundUseLightHRTF runs its own code: it fills the 3D function table XACT's own 3D pass calls
 
 // the APU's 48 kHz sample counter, a 32 bit register that wraps
@@ -1084,9 +1267,49 @@ HLE_STDCALL(IDirectSound_SetMixBinHeadroom, 3) {
 }
 HLE_STDCALL(IDirectSound_CommitDeferredSettings, 1) { return 0; }
 HLE_STDCALL(IDirectSound_SetDopplerFactor, 3) { return 0; }
-HLE_STDCALL(IDirectSound_SetRolloffFactor, 3) { return 0; }
+// (this, factor, apply): the listener's, which times each voice's
+HLE_STDCALL(IDirectSound_SetRolloffFactor, 3) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    g_listener_rolloff = F32(a[1]);
+    LOG_FIRST(4, "dsound: listener rolloff factor %.3f", g_listener_rolloff);
+    return 0;
+}
 HLE_STDCALL(IDirectSound_SetDistanceFactor, 3) { return 0; }
 HLE_STDCALL(IDirectSound_SetVelocity, 5) { return 0; }
+// The reverb's parameters as the title's own library works them out. XDK 4134's commit (0x192D94 in GunValkyrie's
+// XBE): with the listener changed it reads the reverb effect's state words 0 to 69 into its converter (the
+// DSI3DL2LISTENER's pointer first, then the words), scales the 14 delay lines' lengths there (DSound_I3DL2Lines,
+// 0x196E2A: (n - 1) / 4 + 1), runs the conversion (DSound_I3DL2Convert, 0x1972EB, which scales them again on entry, so
+// it designs the decay for lines a quarter of their length and the tail rings about four times the decay asked for,
+// on the console too), and writes the 66 words it made back as state words 70 to 135, with word 4's bit 2 set. Here the
+// same two guest functions run on a copy, the words go into the effect's state and the reverb reads them
+// (dsp::ListenerWritten). False when the config names no converter or there is no reverb: Reverb::Set's own math then
+constexpr uint32_t kConverterWords = 1 + 70 + 66;  // the listener's pointer, words 0 to 69, the 66 made
+bool LibraryReverb(X86Context& ctx, uint32_t listener) {
+    if (!HAS(DSound_I3DL2Lines) || !HAS(DSound_I3DL2Convert) || !app::Get().console_reverb) return false;
+    uint32_t state = dsp::ReverbState();
+    if (!state || !mem::IsCommitted(state) || !mem::IsCommitted(state + 136 * 4 - 1)) return false;
+    static uint32_t block = 0;  // the converter, then the DSI3DL2LISTENER; kept, as the library keeps its own
+    if (!block) {
+        block = mem::AllocSystem(kConverterWords * 4 + 12 * 4);
+        for (uint32_t i = 70; i < 136; i++) W32(block + 4 + i * 4, R32(state + i * 4));  // the words made last
+    }
+    uint32_t copy = block + kConverterWords * 4;
+    for (uint32_t i = 0; i < 12; i++) W32(copy + i * 4, R32(listener + i * 4));
+    W32(block, copy);
+    for (uint32_t i = 0; i < 70; i++) W32(block + 4 + i * 4, R32(state + i * 4));
+    uint32_t ecx = ctx.ecx;
+    ctx.ecx = block;
+    ::kernel::CallGuest(ctx, SYM(DSound_I3DL2Lines), {});
+    ctx.ecx = block;
+    ::kernel::CallGuest(ctx, SYM(DSound_I3DL2Convert), {});
+    ctx.ecx = ecx;
+    for (uint32_t i = 70; i < 136; i++) W32(state + i * 4, R32(block + 4 + i * 4));
+    W32(state + 4 * 4, R32(state + 4 * 4) | 4);
+    dsp::ListenerWritten();
+    return true;
+}
+
 // (this, DSI3DL2LISTENER, apply): room, room HF, reflections and reverb are integers
 HLE_STDCALL(IDirectSound_SetI3DL2Listener, 3) {
     float p[12];
@@ -1096,7 +1319,11 @@ HLE_STDCALL(IDirectSound_SetI3DL2Listener, 3) {
         p[i] = integer ? float(int32_t(v)) : F32(v);
     }
     std::lock_guard<std::recursive_mutex> lock(g_lock);
-    dsp::SetListener(p);
+    LOG_FIRST(8,
+              "dsound: I3DL2 listener room %.0f, HF %.0f, HF rolloff %.2f, decay %.2f s, HF ratio %.2f, reflections "
+              "%.0f, delay %.3f, reverb %.0f, delay %.3f, diffusion %.0f, density %.0f, HF reference %.0f",
+              p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9], p[10], p[11]);
+    if (!LibraryReverb(ctx, a[1])) dsp::SetListener(p);
     return 0;
 }
 HLE_STDCALL(IDirectSound_SetPosition, 5) {
@@ -1104,7 +1331,7 @@ HLE_STDCALL(IDirectSound_SetPosition, 5) {
     for (int i = 0; i < 3; i++) g_listener[i] = F32(a[1 + i]);
     return 0;
 }
-// (this, DS3DLISTENER, apply): position at +4, front at +0x1C, top at +0x28
+// (this, DS3DLISTENER, apply): position at +4, front at +0x1C, top at +0x28, rolloff factor at +0x38
 HLE_STDCALL(IDirectSound_SetAllParameters, 3) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     for (int i = 0; i < 3; i++) {
@@ -1112,6 +1339,7 @@ HLE_STDCALL(IDirectSound_SetAllParameters, 3) {
         g_front[i] = F32(R32(a[1] + 0x1C + i * 4));
         g_top[i] = F32(R32(a[1] + 0x28 + i * 4));
     }
+    g_listener_rolloff = F32(R32(a[1] + 0x38));
     return 0;
 }
 HLE_STDCALL(IDirectSound_SetOrientation, 8) {
@@ -1253,7 +1481,8 @@ BUFFER(SetBufferData, 3) {
     return 0;
 }
 BUFFER(Play, 4) {
-    v.has_gain = false;  // a new sound does not ramp from the last one's levels
+    v.has_gain = false;  // a new sound does not ramp from the last one's levels, nor fades from its filter
+    v.hrtf = -1;
     v.playing = true;
     v.looping = a[3] & 1;
     if (a[3] & 2) v.pos = 0;
@@ -1332,12 +1561,13 @@ BUFFER(SetHeadroom, 2) {
     v.headroom = Db(-int32_t(a[1]));
     return 0;
 }
-BUFFER(SetMixBinVolumes, 2) {
-    SetBinVolumes(v, a[1]);
+BUFFER(SetMixBinVolumes, kMixBinVolumeArgs) {
+    if (XDK_MixBins_Mask) SetBinMaskVolumes(v, a[1], a[2]);
+    else SetBinVolumes(v, a[1]);
     return 0;
 }
 BUFFER(SetMixBins, 2) {
-    SetBins(v, a[1]);
+    SetBinsArg(v, a[1]);
     return 0;
 }
 BUFFER(SetMaxDistance, 3) {
@@ -1397,12 +1627,18 @@ BUFFER(SetPitch, 2) {
     return 0;
 }
 BUFFER(SetLFO, 2) { return 0; }  // modulation is not played, as with SetEG
-// XDK 4134 3D settings the host mixer keeps no state for: cones and the per buffer distance and rolloff factors
+// XDK 4134 3D settings the host mixer keeps no state for: cones and the per buffer distance factor
 BUFFER(SetConeAngles, 4) { return 0; }
 BUFFER(SetConeOrientation, 5) { return 0; }
 BUFFER(SetConeOutsideVolume, 3) { return 0; }
 BUFFER(SetDistanceFactor, 3) { return 0; }
-BUFFER(SetRolloffFactor, 3) { return 0; }
+// (this, factor, apply): GunValkyrie gives every 3D buffer 0.1
+BUFFER(SetRolloffFactor, 3) {
+    float f = F32(a[1]);
+    if (f != v.rolloff) LOG_FIRST(8, "dsound: buffer %08X rolloff factor %.3f", v.obj, f);
+    v.rolloff = f;
+    return 0;
+}
 BUFFER(SetFormat, 2) {
     ReadFormat(v, a[1]);
     v.freq = 0;
@@ -1429,7 +1665,7 @@ static uint32_t NewStream(uint32_t desc, uint32_t out) {
     ReadFormat(v, R32(desc + 8));
     v.callback = R32(desc + 12);
     v.context = R32(desc + 16);
-    SetBins(v, R32(desc + 20));
+    SetBinsArg(v, R32(desc + 20));
     v.is3d = flags & 0x10;  // DSBCAPS_CTRL3D
     v.headroom = DefaultHeadroom(flags);
     W32(out, obj);
@@ -1469,6 +1705,7 @@ static void FlushStream(Voice& v) {
         it = g_done.erase(it);
     }
     Deactivate(v);
+    v.stopped = false;
 }
 
 STREAM(AddRef, 1) { return uint32_t(++v.refs); }
@@ -1506,7 +1743,10 @@ STREAM(Process, 3) {
     if (pk.completed_ptr) W32(pk.completed_ptr, 0);
     if (pk.status_ptr) W32(pk.status_ptr, kPacketPending);
     v.packets.push_back(pk);
-    if (!v.active) v.has_gain = false;  // after going quiet a stream starts its levels fresh
+    if (!v.active) {  // after going quiet a stream starts its levels and its filter fresh
+        v.has_gain = false;
+        v.hrtf = -1;
+    }
     v.active = true;
     v.ending = false;
     return 0;
@@ -1569,12 +1809,13 @@ STREAM(SetHeadroom, 2) {
     v.headroom = Db(-int32_t(a[1]));
     return 0;
 }
-STREAM(SetMixBinVolumes, 2) {
-    SetBinVolumes(v, a[1]);
+STREAM(SetMixBinVolumes, kMixBinVolumeArgs) {
+    if (XDK_MixBins_Mask) SetBinMaskVolumes(v, a[1], a[2]);
+    else SetBinVolumes(v, a[1]);
     return 0;
 }
 STREAM(SetMixBins, 2) {
-    SetBins(v, a[1]);
+    SetBinsArg(v, a[1]);
     return 0;
 }
 STREAM(SetMaxDistance, 3) {
@@ -1591,8 +1832,32 @@ STREAM(SetPosition, 5) {
 }
 STREAM(SetVelocity, 5) { return 0; }
 // (this, factor, apply): attenuation keeps the default factor of 1, like the listener's
-STREAM(SetRolloffFactor, 3) { return 0; }
+STREAM(SetRolloffFactor, 3) {
+    float f = F32(a[1]);
+    if (f != v.rolloff) LOG_FIRST(8, "dsound: stream %08X rolloff factor %.3f", v.obj, f);
+    v.rolloff = f;
+    return 0;
+}
+STREAM(SetMode, 3) {
+    v.mode = a[1];
+    return 0;
+}
+// cones are not mixed, as with the buffers' SetEG
+STREAM(SetConeAngles, 4) { return 0; }
+STREAM(SetConeOrientation, 5) { return 0; }
+STREAM(SetConeOutsideVolume, 3) { return 0; }
 STREAM(SetI3DL2Source, 3) {
     SetI3DL2(v, a[1]);
     return 0;
+}
+
+bool dsound::StreamPlaying(uint32_t stream) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    Voice* v = Find(stream);
+    return v && v->active && !v->paused && !v->stopped;
+}
+
+void dsound::StopStream(uint32_t stream) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    if (Voice* v = Find(stream)) v->stopped = true;
 }

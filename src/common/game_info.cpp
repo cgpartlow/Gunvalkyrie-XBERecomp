@@ -6,13 +6,16 @@
 #endif
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cstdio>
 
 #include "app/app.h"
 #include "common/pc_controls.h"
 #include "common/quick_menu.h"
 #include "common/ui_font.h"
 #include "common/ui_upscale.h"
+#include "gpu/shader_warm.h"
 #include "imgui.h"
 
 namespace gv {
@@ -28,6 +31,8 @@ extern bool g_invert_mouse_y;         // controls.cpp, quick_settings.cpp: CONTR
 extern uint32_t g_hide_cursor;    // quick_settings.cpp: DISPLAY > MOUSE CURSOR (kCursorAutoHide, Hidden, Shown)
 void DrawFpsCounter(double fps);  // quick_settings.cpp
 void DrawCaptureNotice();          // quick_settings.cpp: debug mode's F3 note
+bool TitleUp();                    // src/game/title.cpp: the title or its menu is up
+long FramesSinceHud();             // src/game/hud.cpp: game frames since a HUD part last drew
 
 namespace {
 
@@ -59,9 +64,29 @@ void UpdateCursor() {
 
 }  // namespace
 
-// each frame inside ImGui's: the FPS counter, then the quick menu over it, then the mouse cursor shown or hidden
+// While shaders the cache lacks compile in the background (gpu/shader_warm.h, from shaders.list and shader_lists\),
+// from boot until the first stage starts (its HUD draws) and on the title and its menu at any time after:
+// "COMPILING SHADERS 42%" top left, in the FPS counter's font and colour, under it when it is on. The batch's count
+// includes the listed shaders already in the cache, which go by fast
+void DrawShaderNotice() {
+    static bool played = false;  // a stage's HUD has drawn since the game started
+    if (!played && FramesSinceHud() <= 3) played = true;
+    uint32_t done = 0, total = 0;
+    if ((played && !TitleUp()) || !gpu::warm::Progress(done, total) || !total) return;
+    char text[48];
+    std::snprintf(text, sizeof text, "COMPILING SHADERS %u%%", std::min(99u, done * 100 / total));
+    ImDrawList* dl = ImGui::GetForegroundDrawList();
+    float s = std::max(16.0f, ImGui::GetIO().DisplaySize.y / 45.0f);
+    ImVec2 at(s * 0.6f, s * (g_fps_counter ? 1.7f : 0.5f));
+    dl->AddText(nullptr, s, ImVec2(at.x + 2, at.y + 2), IM_COL32(0, 0, 0, 200), text);
+    dl->AddText(nullptr, s, at, IM_COL32(255, 255, 96, 255), text);
+}
+
+// each frame inside ImGui's: the FPS counter and the shader notice, then the quick menu over them, then the mouse
+// cursor shown or hidden
 void Ui(double fps) {
     DrawFpsCounter(fps);
+    DrawShaderNotice();
     DrawCaptureNotice();
     DrawQuickMenu();
     UpdateCursor();

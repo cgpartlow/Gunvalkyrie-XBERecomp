@@ -20,10 +20,13 @@ long GameFrame();  // hud.cpp
 
 namespace {
 std::atomic<long> g_press_start{-1000};  // the game frame PRESS START was last up
+std::atomic<long> g_title{-1000};        // the game frame the title last updated, in any state
 }  // namespace
 
 // PRESS START is up: the title's update saw it this frame or the last few
 bool PressStartUp() { return GameFrame() - g_press_start.load() <= 3; }
+// the title is up (PRESS START, its menu, the logo coming together): its update ran this frame or the last few
+bool TitleUp() { return GameFrame() - g_title.load() <= 3; }
 
 }  // namespace gv
 
@@ -32,5 +35,6 @@ void TitleUpdate(X86Context& ctx, uint8_t*) {
     uint32_t title = ctx.ecx;
     if (!title || !mem::IsCommitted(title + 0x58C)) return;
     uint32_t state = ::kernel::R32(title + 0x10);
+    gv::g_title = gv::GameFrame();
     if (::kernel::R32(title + 0x588) && (state <= 2 || (state >= 10 && state < 16))) gv::g_press_start = gv::GameFrame();
 }

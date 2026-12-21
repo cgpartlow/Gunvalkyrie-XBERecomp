@@ -13,8 +13,9 @@ partitions = 32
 code_sections = [".text", "D3DX", "DSOUND", "MMATRIX", "D3D", "XGRPH", "XPP"]
 library = "Gunvalkyrie.dll"  # <exe>.dll, which the executable delay loads
 # library tables after the code, which decode as aaa/daa/bound/outsd: DSOUND after CMcpx code ending 0x198123 (the
-# HRTF tables at 0x19813C), D3D from the switch table 0x1A8394 (jumped through at 0x1A7F17) after the code ending
-# 0x1A838E, XGRPH after the code ending 0x1AD3D2
+# default mix bin lists by channel count at 0x19813C, the HRTF filters at 0x1981F8, the default 3D mix bins at
+# 0x19923C), D3D from the switch table 0x1A8394 (jumped through at 0x1A7F17) after the code ending 0x1A838E, XGRPH
+# after the code ending 0x1AD3D2
 data_ranges = [[0x00198128, 0x00199AC4], [0x001A8394, 0x001A95AC], [0x001AD3D8, 0x001AD41C]]
 
 # extra entry points
@@ -193,6 +194,8 @@ IDirectSound_SetDistanceFactor                       = 0
 IDirectSound_SetDopplerFactor                        = 0
 IDirectSound_SetEffectData                           = 0
 IDirectSound_SetI3DL2Listener                        = 0x191919  # XbSymbolDatabase 4134
+DSound_I3DL2Lines                                    = 0x196E2A  # by hand: the I3DL2 commit 0x192D94 calls it on its converter (+0x6C) before 0x1972EB, which calls it again; (n - 1) / 4 + 1 on the 14 line lengths at +0xB0 (sdk/runtime/xdk/dsound.cpp LibraryReverb)
+DSound_I3DL2Convert                                  = 0x1972EB  # by hand: the I3DL2 commit 0x192D94's conversion of the listener into the reverb's state words 70 to 135 (thiscall, the converter)
 IDirectSound_SetMixBinHeadroom                       = 0
 IDirectSound_SetOrientation                          = 0x191865  # XbSymbolDatabase 4134
 IDirectSound_SetPosition                             = 0x1918AF  # XbSymbolDatabase 4134
@@ -283,6 +286,7 @@ D3D_pDevice                 = 0x1AC6F0  # XbSymbolDatabase D3D_g_pDevice; Direct
 D3D_RenderState             = 0x1A97E0  # XbSymbolDatabase D3D_g_RenderState; 4134 numbering, see sdk/xdk/4134/layout.toml
 D3D_SimpleRenderStateEncode = 0x1B52C8  # by hand: D3DDevice_SetRenderStateNotInline 0x19C88A reads [state * 4 + 0x1B52C8] for states below 0x52
 D3D_Streams                 = 0x1A9A28  # also XbSymbolDatabase D3D_g_Stream
+DSound_HrtfFilters          = 0x1981F8  # by hand: the full HRTF's pick 0x192399 (put in the 3D steps by DirectSoundUseFullHRTF 0x1901F6) reads 61 pairs of 32 byte entries from it (sdk/runtime/audio/hrtf.h)
 DSound_StreamVtable         = 0
 DSound_StreamVtable2        = 0
 XPP_GamepadType             = 0x1AD440  # XbSymbolDatabase g_DeviceType_Gamepad

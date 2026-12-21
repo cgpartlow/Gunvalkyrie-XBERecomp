@@ -10,6 +10,20 @@ namespace gpu {
 
 enum class AntiAliasing : uint32_t { Off = 0, Fxaa = 1, Smaa = 2 };
 
+// the passes as another renderer runs them (vulkan.cpp): their HLSL (b1 the frame's size as SMAA_RT_METRICS, t0 to t2
+// the images, s0 linear and s1 point, clamped), and SMAA's lookup images
+namespace aa {
+const char* FxaaSource();               // entry "fxaa", out BGRA8
+const char* SmaaSource(int pass);       // 0 "edges" (out RG8), 1 "weights" (RGBA8, from edges, area, search), 2 "blend"
+struct Lookup {
+    const unsigned char* bytes;
+    uint32_t w, h, bpp;                 // area: RG8 (bpp 2), search: R8 (bpp 1)
+};
+Lookup AreaLookup();
+Lookup SearchLookup();
+const char* ModeName(uint32_t mode);
+}  // namespace aa
+
 class PostAA {
 public:
     // src (w x h, a shader resource) anti-aliased into a texture of the same size kept here, which is returned as a

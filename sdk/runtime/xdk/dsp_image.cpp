@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstring>
 #include <map>
+#include <optional>
 #include <string>
 
 #include "core/log.h"
@@ -132,6 +133,7 @@ struct Reverb {
         Pole in_lp, chain_lp[3], loop_lp[4], echo_lp[2];
     };
     static constexpr int kLen[14] = {6000, 6000, 6000, 6000, 680, 612, 640, 720, 1392, 1684, 2044, 2476, 24000, 24000};
+    static constexpr int kInput[4] = {0, 58, 134, 232};
     Line line[14];
     Params now, next;
     bool on = false, pending = false;
@@ -163,7 +165,6 @@ struct Reverb {
         static const float kChain[8] = {0.040023f, 0.288186f, 0.603764f, 0.851905f,
                                         0.021224f, 0.37542f,  0.623583f, 0.759229f};
         static const float kSign[8] = {1, -1, -1, 1, 1, 1, -1, -1};
-        static const int kInput[4] = {0, 58, 134, 232};
         auto al = [](int n) { return (n + 1) & ~3; };
         // taps are read in blocks of 4 samples, 16 back at least
         auto tap = [](int n) { return uint32_t(std::max((n + 3) & ~3, 16)); };
@@ -200,10 +201,46 @@ struct Reverb {
         for (int k = 0; k < 8; k++) q.diff[k] = d * kSign[k];
         q.rest = d > 0 ? 1 - d : -1;
         q.cross = 0.2f * d;
-        // a change fades out, swaps, fades in
+        Apply(q);
+    }
+    // a change fades out, swaps, fades in
+    void Apply(const Params& q) {
         (on ? next : now) = q;
         pending = on;
         on = true;
+    }
+    // The parameter block the library writes from state word 70, which the image ships filled in: delays in samples
+    // times 4, gains as 24 bit fractions, early and late gains as 16 bit fractions, poles as a, b, z
+    void Read(uint32_t state) {
+        now = Parse(state);
+        on = true;
+    }
+    static Params Parse(uint32_t state) {
+        auto word = [&](uint32_t i) { return R32(state + i * 4) & 0xFFFFFF; };
+        auto delay = [&](uint32_t i) { return word(i) >> 2; };
+        auto pole = [&](uint32_t i) { return Pole{Frac(word(i)), Frac(word(i + 1))}; };
+        Params q;
+        q.refl = delay(70);
+        for (int k = 0; k < 4; k++) {
+            q.tap[k] = delay(71 + k);
+            q.in[k] = (delay(75) + kInput[k] + 3) & ~3u;
+            q.comb[k] = delay(84 + k);
+            q.early[k] = word(99 + k) / 65536.0f;
+            q.loop_lp[k] = pole(119 + k * 3);
+        }
+        for (int k = 0; k < 8; k++) {
+            q.chain[k] = delay(76 + k);
+            q.diff[k] = Frac(word(89 + k));
+        }
+        q.echo = delay(88);
+        q.rest = Frac(word(97));
+        q.cross = Frac(word(98));
+        q.late = word(103) / 65536.0f;
+        q.in_lp = pole(107);
+        for (int k = 0; k < 3; k++) q.chain_lp[k] = pole(110 + k * 3);
+        q.echo_lp[0] = pole(131);
+        q.echo_lp[1] = pole(134);
+        return q;
     }
     // one 24 kHz sample in, front left, front right, back left, back right out
     void Frame(float x, float o[4]) {
@@ -306,13 +343,13 @@ struct Effect {
     Kind kind = Kind::None;
     uint32_t state = 0;  // guest address of its state words
     Crosstalk crosstalk[2];  // its two pairs
+    std::optional<Reverb> reverb;
     Biquad biquad;
 };
 
 std::vector<Effect> g_effects;
 std::map<uint32_t, Buffer> g_x;  // X memory buffers by address, as the effects name them
-Reverb g_reverb;                 // the image's I3DL2 reverb, driven by SetI3DL2Listener
-int32_t g_reverb_index = -1;
+int32_t g_reverb_index = -1;     // the I3DL2 reverb, driven by SetI3DL2Listener
 uint32_t g_sends_seen = 0;  // effect send bins (DSMIXBIN 11 up) the title has played into, each logged once
 
 uint32_t Word(const Effect& e, uint32_t i) { return R32(e.state + i * 4) & 0xFFFFFF; }
@@ -383,10 +420,10 @@ void RunFilter(Effect& e, uint32_t n) {
 }
 
 // input pointer 0 (the second is never read), outputs front left, front right, back left, back right
-void RunReverb(const Effect& e, uint32_t n) {
+void RunReverb(Effect& e, uint32_t n) {
     Buffer* out[4];
     for (uint32_t k = 0; k < 4; k++) out[k] = &Pointer(e, 2 + k);
-    g_reverb.Run(Pointer(e, 0), out, n);
+    e.reverb->Run(Pointer(e, 0), out, n);
 }
 
 // two pairs: inputs 0, 1 and 2, 3, outputs 4, 5 and 6, 7
@@ -399,14 +436,12 @@ void RunCrosstalk(Effect& e, uint32_t n) {
     }
 }
 
-void RunEffect(Effect& e, uint32_t index, uint32_t n) {
+void RunEffect(Effect& e, uint32_t n) {
     switch (e.kind) {
         case Kind::Gain: RunGain(e, n); break;
         case Kind::Mixer: RunMixer(e, n); break;
         case Kind::Filter: RunFilter(e, n); break;
-        case Kind::Reverb:
-            if (int32_t(index) == g_reverb_index) RunReverb(e, n);
-            break;
+        case Kind::Reverb: RunReverb(e, n); break;
         case Kind::Crosstalk:
         case Kind::Crosstalk4134: RunCrosstalk(e, n); break;
         case Kind::Mixer4134: RunMixer4134(e, n); break;
@@ -462,7 +497,6 @@ uint32_t U32(const std::vector<uint8_t>& img, size_t at) {
 void Load(const std::vector<uint8_t>& img, size_t table, const std::vector<uint32_t>& states, int32_t reverb) {
     g_effects.clear();
     g_x.clear();
-    g_reverb = Reverb();
     g_reverb_index = reverb;
     g_sends_seen = 0;
     uint32_t count = uint32_t(states.size());
@@ -484,6 +518,11 @@ void Load(const std::vector<uint8_t>& img, size_t table, const std::vector<uint3
             e.kind = KindOf(CodeHash(code));
             if (e.kind == Kind::Crosstalk4134)
                 for (auto& pair : e.crosstalk) pair.feed = Crosstalk::kFeed4134;
+            // every reverb runs from its state until the title sets a listener
+            if (e.kind == Kind::Reverb) {
+                e.reverb.emplace();
+                e.reverb->Read(e.state);
+            }
         }
         kinds += " " + std::to_string(i) + " " + KindName(e.kind) + ",";
         g_effects.push_back(e);
@@ -493,7 +532,23 @@ void Load(const std::vector<uint8_t>& img, size_t table, const std::vector<uint3
 
 bool Loaded() { return !g_effects.empty(); }
 
-void SetListener(const float* p) { g_reverb.Set(p); }
+uint32_t ReverbState() {
+    if (g_reverb_index < 0 || size_t(g_reverb_index) >= g_effects.size()) return 0;
+    const Effect& e = g_effects[size_t(g_reverb_index)];
+    return e.reverb ? e.state : 0;
+}
+
+void ListenerWritten() {
+    if (g_reverb_index < 0 || size_t(g_reverb_index) >= g_effects.size()) return;
+    Effect& e = g_effects[size_t(g_reverb_index)];
+    if (e.reverb) e.reverb->Apply(Reverb::Parse(e.state));
+}
+
+void SetListener(const float* p) {
+    if (g_reverb_index < 0 || size_t(g_reverb_index) >= g_effects.size()) return;
+    Effect& e = g_effects[size_t(g_reverb_index)];
+    if (e.reverb) e.reverb->Set(p);
+}
 
 void Run(float* bins, uint32_t frames) {
     for (uint32_t start = 0; start < frames; start += kFrame) {
@@ -507,7 +562,7 @@ void Run(float* bins, uint32_t frames) {
             for (uint32_t i = 0; i < n; i++) bin[i] = Limit(frame[i * kBins + b]);
         }
         NoteSends(frame, n);
-        for (uint32_t k = 0; k < g_effects.size(); k++) RunEffect(g_effects[k], k, n);
+        for (uint32_t k = 0; k < g_effects.size(); k++) RunEffect(g_effects[k], n);
         for (uint32_t b = 0; b < kSpeakers; b++) {
             const Buffer& bin = At(kBinRead + b * kBinStride);
             for (uint32_t i = 0; i < n; i++) frame[i * kBins + b] = bin[i];
