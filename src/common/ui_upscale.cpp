@@ -20,10 +20,13 @@
 //    and spacing; and its letters are also drawn again from its typeface, IPAMincho in the fonts folder
 //    (menu_typeface.h). Both go into textures\generated\fonts\ and UI FONT picks which is used (SetMenuFont).
 //    Without HDcube (declined), the colour goes through the anime model;
-// 5. puts colour and alpha back together into textures\generated\ui\<w>x<h>_<key>_ui.png, turns generated textures
-//    on, and starts the game again.
-// The window is drawn like the one that prepares the game code (app/game_code.cpp): a heading, the step, a bar, the
-// share done and the time left; its close button asks, then stops. The tool's own log is tools\realesrgan\upscale.log;
+// 5. puts colour and alpha back together, draws the words in the pictures again from their typeface, Eden Mills Bold
+//    in the fonts folder (ui_words.h), into textures\generated\ui\<w>x<h>_<key>_ui.png, turns generated textures on,
+//    and starts the game again.
+// Images built before the words were drawn, or by an older version of them, get them at the game's next start
+// (WordsWanted): step 2 and the words alone, over the images there are.
+// The window is the one that prepares the game code (tool_window.h, app/game_code.cpp): a heading, the step, a bar,
+// the share done and the time left in the quick menu's look; its close button asks, then stops. The tool's own log is tools\realesrgan\upscale.log;
 // the game's log gets its summary.
 #include "common/ui_upscale.h"
 
@@ -34,9 +37,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
-#include <bcrypt.h>
 #include <objbase.h>
-#include <wininet.h>
 
 #include <algorithm>
 #include <atomic>
@@ -47,6 +48,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <mutex>
 #include <string>
@@ -54,17 +56,19 @@
 #include <vector>
 
 #include "app/app.h"
+#include "common/fetch.h"
 #include "common/menu_typeface.h"
+#include "common/tool_window.h"
 #include "common/ui_font.h"
 #include "common/ui_textures.h"
+#include "common/ui_words.h"
 #include "common/zip_read.h"
+#include "core/input.h"
 #include "core/log.h"
 #include "gpu/texture.h"
 #include "gpu/texturedumper.h"
 #include "kernel/disc.h"
 
-#pragma comment(lib, "bcrypt.lib")
-#pragma comment(lib, "wininet.lib")
 
 namespace gv {
 
@@ -115,21 +119,25 @@ fs::path OutDir() { return app::ExeDir() / "textures" / "generated" / "ui"; }
 fs::path FontDir() { return app::ExeDir() / "textures" / "generated" / "fonts"; }
 const char kFontOriginal[] = "menu_font_original.png", kFontTypeface[] = "menu_font_typeface.png";
 const char kFontName[] = "menu_font.txt";
+// a new set is put together here, the folders laid out as in textures\generated\, and takes the old one's place whole
+// (SwapIn). Beside the tool, not in textures\generated\, whose folders the texture pack all reads
+fs::path NewDir() { return WorkDir() / "new"; }
+fs::path NewOutDir() { return NewDir() / "ui"; }
+fs::path NewFontDir() { return NewDir() / "fonts"; }
 // the menu font's typeface in the fonts folder: IPAMincho (IPA Font License v1.0), the free Mincho made to MS
 // Mincho's metrics, whose half width letters the game's are
 const char kMenuTypeface[] = "ipam.ttf";
-
+// the typeface of the words in the pictures (ui_words.h), the quick menu's too, and the file beside the menu font's that
+// keeps which kWordsVersion the images' were drawn by
+const char kWordsTypeface[] = "Eden Mills Bd.otf";
+const char kWordsDone[] = "words.txt";
+// on the command line of a game started again once its words were drawn: not again in this run, whatever came of it
+// (words.txt may not have been written: a folder that is read only, a full disk)
+const wchar_t kWordsTried[] = L"--words-tried";
 
 // ---- the window and what the worker tells it ----
 
 constexpr UINT kFinished = WM_APP + 1;
-
-// the window's colours, as the game code and soundtrack windows have them
-constexpr COLORREF kBackground = RGB(10, 11, 10);
-constexpr COLORREF kText = RGB(227, 232, 219);
-constexpr COLORREF kDim = RGB(145, 153, 138);
-constexpr COLORREF kBarEmpty = RGB(28, 33, 26);
-constexpr COLORREF kBarFull = RGB(145, 158, 130);
 
 int64_t NowMs() {
     using namespace std::chrono;
@@ -138,14 +146,15 @@ int64_t NowMs() {
 
 struct Ui {
     HWND window = nullptr;
-    HFONT font = nullptr;
     std::mutex lock;
     std::wstring status;     // under lock: the step
+    int step = 0;            // under lock: counts them
     int permille = 0;        // under lock: the bar
     int step_from = 0;       // under lock: the bar where the step began
     int64_t step_start = 0;  // under lock: when it began
     std::atomic<bool> cancelled{false};
     std::atomic<HANDLE> child{nullptr};  // the upscaler while it runs, ended by a stop
+    bool words = false;                  // only the words are drawn, over images that are there
     FILE* log = nullptr;
 };
 Ui g;
@@ -167,6 +176,7 @@ void Log(const char* fmt, ...) {
 void Status(const std::wstring& text, int permille) {
     std::lock_guard<std::mutex> l(g.lock);
     g.status = text;
+    g.step++;
     g.permille = g.step_from = std::clamp(permille, 0, 1000);
     g.step_start = NowMs();
 }
@@ -177,7 +187,7 @@ void Progress(int permille) {
 }
 
 // a question or a message over the window, from the worker
-int Ask(const wchar_t* text, UINT flags) { return MessageBoxW(g.window, text, app::kGame.title, flags); }
+int Ask(const wchar_t* text, UINT flags) { return ToolMessage(g.window, text, flags); }
 
 std::wstring Widen(const std::string& s) { return std::wstring(s.begin(), s.end()); }
 
@@ -205,74 +215,39 @@ bool ToolReady() {
     return true;
 }
 
-std::string Sha256(const std::vector<uint8_t>& data) {
-    BCRYPT_ALG_HANDLE alg = nullptr;
-    BCRYPT_HASH_HANDLE hash = nullptr;
-    uint8_t digest[32] = {};
-    bool ok = BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) == 0 &&
-              BCryptCreateHash(alg, &hash, nullptr, 0, nullptr, 0, 0) == 0 &&
-              BCryptHashData(hash, const_cast<PUCHAR>(data.data()), ULONG(data.size()), 0) == 0 &&
-              BCryptFinishHash(hash, digest, sizeof digest, 0) == 0;
-    if (hash) BCryptDestroyHash(hash);
-    if (alg) BCryptCloseAlgorithmProvider(alg, 0);
-    if (!ok) return {};
-    char hex[65];
-    for (int i = 0; i < 32; i++) std::snprintf(hex + i * 2, 3, "%02x", digest[i]);
-    return hex;
-}
-
-// a file into memory, through the system's proxy settings; GitHub redirects to its file host, which WinINet
-// follows. bytes, when known, moves the bar
+// bytes moves the bar
 bool Download(const wchar_t* address, uint32_t bytes, std::vector<uint8_t>& out) {
-    HINTERNET net = InternetOpenW(L"Gunvalkyrie-XBERecomp", INTERNET_OPEN_TYPE_PRECONFIG, nullptr, nullptr, 0);
-    if (!net) return false;
-    HINTERNET url = InternetOpenUrlW(net, address, nullptr, 0,
-                                     INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_SECURE, 0);
-    bool ok = url != nullptr;
-    out.clear();
     if (bytes) out.reserve(bytes);
-    uint8_t chunk[65536];
-    DWORD got = 0;
-    while (ok && !g.cancelled) {
-        if (!InternetReadFile(url, chunk, sizeof chunk, &got)) ok = false;
-        else if (got == 0) break;
-        else {
-            out.insert(out.end(), chunk, chunk + got);
-            if (bytes) Progress(int(uint64_t(out.size()) * 1000 / bytes));
-        }
-    }
-    if (url) InternetCloseHandle(url);
-    InternetCloseHandle(net);
-    return ok && !g.cancelled;
+    return Fetch(address, out, g.cancelled, [bytes](size_t got) {
+        if (bytes) Progress(int(uint64_t(got) * 1000 / bytes));
+    });
 }
 
 bool EnsureTool() {
     if (ToolReady()) return true;
-    Status(L"Real-ESRGAN is not here yet", 0);
-    int answer = Ask(L"Upscaling the UI uses Real-ESRGAN (ncnn-vulkan build, MIT license, by Xintao Wang), which is not "
-                     L"installed yet, or is missing a file this version needs.\n\nDownload it from its official GitHub "
-                     L"release (45 MB) into tools\\realesrgan beside the game?",
+    Status(L"Downloading Real-ESRGAN", 0);
+    int answer = Ask(L"Upscaling needs a free tool called Real-ESRGAN.\n\nDownload it now? (45 MB)",
                      MB_ICONQUESTION | MB_YESNO);
     if (answer != IDYES) {
         Log("the upscaler was not downloaded");
         return false;
     }
-    Status(L"Downloading Real-ESRGAN (45 MB)", 0);
+    Status(L"Downloading Real-ESRGAN", 0);
     std::vector<uint8_t> zip;
     if (!Download(kReleaseUrl, kReleaseBytes, zip)) {
         if (!g.cancelled) {
             Log("the download failed (%u bytes)", unsigned(zip.size()));
-            Ask(L"Real-ESRGAN could not be downloaded. Check the internet connection and try again.", MB_ICONERROR);
+            Ask(L"Couldn't download Real-ESRGAN. Check your internet connection.", MB_ICONERROR);
         }
         return false;
     }
     std::string sha = Sha256(zip);
     if (sha != kReleaseSha256) {
         Log("the download is not the release (%u bytes, sha256 %s)", unsigned(zip.size()), sha.c_str());
-        Ask(L"The downloaded file is not the Real-ESRGAN release it should be, so it was not used.", MB_ICONERROR);
+        Ask(L"The download was damaged. Please try again later.", MB_ICONERROR);
         return false;
     }
-    Status(L"Unpacking Real-ESRGAN", 1000);
+    Status(L"Downloading Real-ESRGAN", 1000);
     std::vector<zip::Entry> entries;
     if (!zip::List(zip, entries)) return false;
     int kept = 0;
@@ -353,34 +328,31 @@ bool EnsureColourModel() {
     std::error_code ec;
     if (fs::exists(ModelFile(kHdcubeModel, ".param"), ec) && fs::exists(ModelFile(kHdcubeModel, ".bin"), ec))
         return true;
-    Status(L"HDcube is not here yet", 0);
-    int answer = Ask(L"The menu art upscales best with HDcube4Digital (by Venomalia, free to use under its author's "
-                     L"licence), a model trained to restore compressed game textures. Without it, the art goes "
-                     L"through Real-ESRGAN's anime model, which smears it.\n\nDownload it from its author's GitHub "
-                     L"(64 MB) into tools\\realesrgan beside the game?",
+    Status(L"Downloading HDcube", 0);
+    int answer = Ask(L"The HDcube model gives better results on game textures.\n\nDownload it now? (64 MB)",
                      MB_ICONQUESTION | MB_YESNO);
     if (answer != IDYES) {
         Log("HDcube was not downloaded: the colour goes through %s", kAnimeModel);
         return false;
     }
-    Status(L"Downloading HDcube4Digital (64 MB)", 0);
+    Status(L"Downloading HDcube", 0);
     std::vector<uint8_t> pth;
     if (!Download(kHdcubeUrl, kHdcubeBytes, pth)) {
         if (!g.cancelled) {
             Log("the HDcube download failed (%u bytes)", unsigned(pth.size()));
-            Ask(L"HDcube could not be downloaded, so the art goes through the anime model this time.", MB_ICONWARNING);
+            Ask(L"Couldn't set up HDcube. The standard model will be used instead.", MB_ICONWARNING);
         }
         return false;
     }
     std::string sha = Sha256(pth);
     if (sha != kHdcubeSha256) {
         Log("the HDcube download is not the model (%u bytes, sha256 %s)", unsigned(pth.size()), sha.c_str());
-        Ask(L"The downloaded file is not the HDcube model it should be, so it was not used.", MB_ICONWARNING);
+        Ask(L"Couldn't set up HDcube. The standard model will be used instead.", MB_ICONWARNING);
         return false;
     }
-    Status(L"Preparing HDcube4Digital", 1000);
+    Status(L"Downloading HDcube", 1000);
     if (!ConvertHdcube(pth)) {
-        Ask(L"HDcube could not be prepared, so the art goes through the anime model this time.", MB_ICONWARNING);
+        Ask(L"Couldn't set up HDcube. The standard model will be used instead.", MB_ICONWARNING);
         return false;
     }
     // its licence, which asks to go with every copy
@@ -418,8 +390,8 @@ bool ListData(const fs::path& game_dir, std::vector<std::string>& names) {
     return !ec && !names.empty();
 }
 
-bool ReadTextures(std::vector<Texture>& out) {
-    Status(L"Reading the game's menus and HUD", 0);
+bool ReadTextures(std::vector<Texture>& out) {  // those with words alone when g.words
+    Status(L"Reading textures", 0);
     app::GameFiles game;
     if (!app::FindGame(game)) return false;
     std::vector<std::string> names;
@@ -437,6 +409,7 @@ bool ReadTextures(std::vector<Texture>& out) {
     for (const std::string& p : problems) Log("%s", p.c_str());
     for (UiTexture& u : textures) {
         if (g.cancelled) return false;
+        if (g.words && !HasWords(u.source)) continue;
         Texture t;
         t.source = u.source;
         t.font = u.font;
@@ -508,6 +481,29 @@ std::string KeyName(uint64_t key) {
     return name;
 }
 
+// a texture's image in OutDir, the name the texture pack finds it by
+std::string ImageName(const Texture& t) {
+    return std::to_string(t.width) + "x" + std::to_string(t.height) + "_" + KeyName(t.key) + "_ui.png";
+}
+
+// the work for every texture, on up to four threads (an image is up to 64 MB); the bar goes with them. can_stop: a
+// cancel leaves the rest
+void Each(const std::vector<Texture>& textures, bool can_stop, const std::function<void(const Texture&)>& work) {
+    std::atomic<size_t> next{0}, done{0};
+    auto run = [&] {
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        for (size_t i = next++; i < textures.size() && !(can_stop && g.cancelled); i = next++) {
+            work(textures[i]);
+            Progress(int(++done * 1000 / textures.size()));
+        }
+        CoUninitialize();
+    };
+    std::vector<std::thread> more;
+    for (unsigned n = std::min(std::thread::hardware_concurrency(), 4u); n > 1; n--) more.emplace_back(run);
+    run();
+    for (std::thread& t : more) t.join();
+}
+
 bool WriteInputs(const std::vector<Texture>& textures) {
     std::error_code ec;
     fs::remove_all(WorkDir(), ec);
@@ -545,9 +541,10 @@ size_t CountPng(const fs::path& dir) {
     return n;
 }
 
-bool Upscale(const char* set, const char* model, const std::wstring& label, size_t count, int from, int to) {
-    if (!count) return true;
+bool Upscale(const char* set, const char* model, const std::wstring& label, int from, int to) {
     fs::path in = WorkDir() / set, out = WorkDir() / (std::string(set) + "_x4");
+    size_t count = CountPng(in);
+    if (!count) return true;
     std::error_code ec;
     fs::create_directories(out, ec);
     Status(label, from);
@@ -581,7 +578,9 @@ bool Upscale(const char* set, const char* model, const std::wstring& label, size
     size_t made = CountPng(out);
     Log("%s: %u of %u images upscaled with %s, exit code %lu (its output: %s)", set, unsigned(made), unsigned(count),
         model, code, log_path.string().c_str());
-    return !g.cancelled && made > 0;
+    // every image, or none of them is used: it ended early otherwise (out of memory, a driver reset). Its exit code
+    // is only logged: a driver can fail as the tool closes, with its work done, and Combine reads each image whole
+    return !g.cancelled && made >= count;
 }
 
 // ---- 5. back together ----
@@ -649,59 +648,128 @@ std::vector<float> Edges(const std::vector<float>& a, uint32_t w, uint32_t h) {
     return up;
 }
 
+// the menu font of fonts (FontDir) put in place among the images of ui (OutDir), as SetMenuFont
+bool PutMenuFont(const fs::path& fonts, const fs::path& ui, bool typeface) {
+    std::ifstream in(fonts / kFontName);
+    std::string name;
+    std::error_code ec;
+    if (!std::getline(in, name) || name.empty()) return false;
+    fs::path from = fonts / (typeface ? kFontTypeface : kFontOriginal);
+    if (typeface && !fs::exists(from, ec)) from = fonts / kFontOriginal;
+    if (!fs::exists(from, ec)) return false;
+    fs::copy_file(from, ui / name, fs::copy_options::overwrite_existing, ec);
+    if (ec) LOGW("upscaled UI: the menu font could not be put in place: %s", ec.message().c_str());
+    return !ec;
+}
+
+// a font's image both ways: its own letters with their edges rebuilt, and drawn again from the typeface when the fonts
+// folder has it; SetMenuFont puts the one UI FONT picks in place. colour: the upscaled one, its alpha to come
+bool CombineFont(const Texture& t, std::vector<uint8_t>& colour, uint32_t w, uint32_t h) {
+    std::vector<float> a(size_t(t.width) * t.height);
+    for (size_t i = 0; i < a.size(); i++) a[i] = t.bgra[i * 4 + 3] / 255.0f;
+    std::vector<float> edges = Edges(a, t.width, t.height);
+    for (size_t i = 0; i < edges.size(); i++) colour[i * 4 + 3] = uint8_t(edges[i] * 255.0f + 0.5f);
+    gpu::texturedumper::WritePngFile(NewFontDir() / kFontOriginal, w, h, colour);
+    fs::path face = FontsDir().empty() ? fs::path() : FontsDir() / kMenuTypeface;
+    std::vector<uint8_t> ttf;
+    std::vector<float> drawn;
+    std::string line;
+    if (face.empty() || !ReadHostFile(face, ttf)) {
+        Log("%s: %s is not in the fonts folder, the menu font keeps its own letters", t.source.c_str(), kMenuTypeface);
+    } else if (DrawMenuTypeface(a, edges, t.width, t.height, kScale, ttf, drawn, line) > 0) {
+        Log("%s: %s", t.source.c_str(), line.c_str());
+        std::vector<uint8_t> typed = colour;
+        for (size_t i = 0; i < drawn.size(); i++) typed[i * 4 + 3] = uint8_t(drawn[i] * 255.0f + 0.5f);
+        gpu::texturedumper::WritePngFile(NewFontDir() / kFontTypeface, w, h, typed);
+    } else {
+        Log("%s: %s (%s)", t.source.c_str(), line.c_str(), face.string().c_str());
+    }
+    std::ofstream(NewFontDir() / kFontName) << ImageName(t);
+    return PutMenuFont(NewFontDir(), NewOutDir(), g_ui_typeface);
+}
+
+// the typeface of the words in the pictures; false when the fonts folder does not have it
+bool ReadWordsTypeface(std::vector<uint8_t>& ttf) {
+    return !FontsDir().empty() && ReadHostFile(FontsDir() / kWordsTypeface, ttf);
+}
+
+// a picture's words drawn into its image; false when it has none, or none that could be
+bool PutWords(const Texture& t, const std::vector<uint8_t>& ttf, std::vector<uint8_t>& image) {
+    if (ttf.empty() || !HasWords(t.source)) return false;
+    std::string line;
+    int drawn = DrawWords(t.source, t.bgra, t.width, t.height, kScale, ttf, image, line);
+    Log("%s: %s", t.source.c_str(), line.c_str());
+    return drawn > 0;
+}
+
+void WordsDone(const fs::path& fonts) {
+    std::error_code ec;
+    fs::create_directories(fonts, ec);
+    std::ofstream(fonts / kWordsDone) << kWordsVersion;
+}
+
+// a new folder in an old one's place, the old one kept at aside until then and put back when the new one can't be
+// (a file of it open in a viewer)
+bool SwapFolder(const fs::path& made, const fs::path& place, const fs::path& aside) {
+    std::error_code ec, back;
+    fs::remove_all(aside, ec);
+    fs::create_directories(place.parent_path(), ec);
+    bool old = fs::exists(place, ec);
+    if (old) {
+        fs::rename(place, aside, ec);
+        if (ec) {
+            Log("%s could not be replaced: %s", place.string().c_str(), ec.message().c_str());
+            return false;
+        }
+    }
+    fs::rename(made, place, ec);
+    if (!ec) return true;
+    Log("%s could not be put in place: %s", place.string().c_str(), ec.message().c_str());
+    if (old) fs::rename(aside, place, back);
+    return false;
+}
+
+// the new set in the old one's place: both folders, or neither. The old one goes with the work folder
+bool SwapIn() {
+    std::error_code ec;
+    fs::path old_ui = WorkDir() / "old_ui", old_fonts = WorkDir() / "old_fonts";
+    if (!SwapFolder(NewOutDir(), OutDir(), old_ui)) return false;
+    if (SwapFolder(NewFontDir(), FontDir(), old_fonts)) return true;
+    fs::rename(OutDir(), NewOutDir(), ec);
+    if (!ec && fs::exists(old_ui, ec)) fs::rename(old_ui, OutDir(), ec);
+    return false;
+}
+
+// a new set in NewDir(); how many of the images it has
 int Combine(const std::vector<Texture>& textures) {
     std::error_code ec;
-    fs::create_directories(OutDir(), ec);
-    for (auto& e : fs::directory_iterator(OutDir(), ec))
-        if (e.path().extension() == ".png") fs::remove(e.path(), ec);
-    fs::remove_all(FontDir(), ec);
-    int written = 0, done = 0;
-    for (const Texture& t : textures) {
-        Progress(++done * 1000 / int(textures.size()));
+    fs::remove_all(NewDir(), ec);
+    fs::create_directories(NewOutDir(), ec);
+    fs::create_directories(NewFontDir(), ec);  // without a font in it when there is none, as the set is
+    std::vector<uint8_t> ttf;
+    if (!ReadWordsTypeface(ttf))
+        Log("%s is not in the fonts folder, the words in the pictures stay as upscaled", kWordsTypeface);
+    std::atomic<int> written{0};
+    Each(textures, true, [&](const Texture& t) {
         std::string name = KeyName(t.key) + ".png";
         uint32_t w = 0, h = 0, aw = 0, ah = 0;
         std::vector<uint8_t> colour, alpha;
         if (!gpu::texturedumper::ReadPngFile(WorkDir() / "colour_x4" / name, w, h, colour)) {
             Log("%s (%s) was not upscaled", name.c_str(), t.source.c_str());
-            continue;
+            return;
+        }
+        if (w != t.width * kScale || h != t.height * kScale) {
+            Log("%s (%s): its colour came back %ux%u", name.c_str(), t.source.c_str(), w, h);
+            return;
         }
         if (t.alpha && t.font) {
-            if (w != t.width * kScale || h != t.height * kScale) {
-                Log("%s (%s): its colour came back %ux%u", name.c_str(), t.source.c_str(), w, h);
-                continue;
-            }
-            char file[64];
-            std::snprintf(file, sizeof file, "%ux%u_%s_ui.png", t.width, t.height, KeyName(t.key).c_str());
-            // its own letters with their edges rebuilt, and drawn again from the typeface when the fonts folder has it;
-            // SetMenuFont puts the one UI FONT picks in place
-            std::vector<float> a(size_t(t.width) * t.height);
-            for (size_t i = 0; i < a.size(); i++) a[i] = t.bgra[i * 4 + 3] / 255.0f;
-            std::vector<float> edges = Edges(a, t.width, t.height);
-            fs::create_directories(FontDir(), ec);
-            for (size_t i = 0; i < edges.size(); i++) colour[i * 4 + 3] = uint8_t(edges[i] * 255.0f + 0.5f);
-            gpu::texturedumper::WritePngFile(FontDir() / kFontOriginal, w, h, colour);
-            fs::path face = FontsDir().empty() ? fs::path() : FontsDir() / kMenuTypeface;
-            std::vector<uint8_t> ttf;
-            std::vector<float> drawn;
-            std::string line;
-            if (face.empty() || !ReadHostFile(face, ttf)) {
-                Log("%s: %s is not in the fonts folder, the menu font keeps its own letters", t.source.c_str(),
-                    kMenuTypeface);
-            } else if (DrawMenuTypeface(a, edges, t.width, t.height, kScale, ttf, drawn, line) > 0) {
-                Log("%s: %s", t.source.c_str(), line.c_str());
-                std::vector<uint8_t> typed = colour;
-                for (size_t i = 0; i < drawn.size(); i++) typed[i * 4 + 3] = uint8_t(drawn[i] * 255.0f + 0.5f);
-                gpu::texturedumper::WritePngFile(FontDir() / kFontTypeface, w, h, typed);
-            } else {
-                Log("%s: %s (%s)", t.source.c_str(), line.c_str(), face.string().c_str());
-            }
-            std::ofstream(FontDir() / kFontName) << file;
-            if (SetMenuFont(g_ui_typeface)) written++;
-            continue;
-        } else if (t.alpha) {
+            if (CombineFont(t, colour, w, h)) written++;
+            return;
+        }
+        if (t.alpha) {
             if (!gpu::texturedumper::ReadPngFile(WorkDir() / "alpha_x4" / name, aw, ah, alpha) || aw != w || ah != h) {
                 Log("%s (%s): its alpha was not upscaled", name.c_str(), t.source.c_str());
-                continue;
+                return;
             }
             // the model's grey, its channels averaged
             for (size_t i = 0; i < colour.size(); i += 4)
@@ -709,16 +777,42 @@ int Combine(const std::vector<Texture>& textures) {
         } else {
             for (size_t i = 3; i < colour.size(); i += 4) colour[i] = 0xFF;
         }
-        char file[64];
-        std::snprintf(file, sizeof file, "%ux%u_%s_ui.png", t.width, t.height, KeyName(t.key).c_str());
-        if (gpu::texturedumper::WritePngFile(OutDir() / file, w, h, colour)) written++;
-    }
+        PutWords(t, ttf, colour);
+        if (gpu::texturedumper::WritePngFile(NewOutDir() / ImageName(t), w, h, colour)) written++;
+        else Log("%s (%s) could not be saved", ImageName(t).c_str(), t.source.c_str());
+    });
+    if (!ttf.empty()) WordsDone(NewFontDir());
     return written;
 }
 
 // ---- the run ----
 
 enum class Outcome { Done, Cancelled, Failed };
+
+// the words alone, over images built without them or by an older version of them. Tried once: whatever comes of it the
+// game starts, and does not ask for it again
+Outcome WorkWords() {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    std::vector<uint8_t> ttf;
+    std::vector<Texture> textures;
+    bool read = ReadWordsTypeface(ttf) && ReadTextures(textures);
+    WordsDone(FontDir());
+    if (!read) return g.cancelled ? Outcome::Cancelled : Outcome::Failed;
+    Status(L"Drawing the letters", 0);
+    std::atomic<int> written{0};
+    Each(textures, true, [&](const Texture& t) {
+        fs::path file = OutDir() / ImageName(t);
+        uint32_t w = 0, h = 0;
+        std::vector<uint8_t> image;
+        if (!gpu::texturedumper::ReadPngFile(file, w, h, image) || w != t.width * kScale || h != t.height * kScale) {
+            Log("%s: %s is not there at %ux", t.source.c_str(), file.filename().string().c_str(), kScale);
+            return;
+        }
+        if (PutWords(t, ttf, image) && gpu::texturedumper::WritePngFile(file, w, h, image)) written++;
+    });
+    Log("the words of %d of %u images drawn", written.load(), unsigned(textures.size()));
+    return g.cancelled ? Outcome::Cancelled : written ? Outcome::Done : Outcome::Failed;
+}
 
 Outcome Work() {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -727,7 +821,7 @@ Outcome Work() {
     if (g.cancelled) return Outcome::Cancelled;
     std::vector<Texture> textures;
     if (!ReadTextures(textures)) {
-        Ask(L"The game's 2D textures (data\\xbox\\spr_*.spr) could not be read.", MB_ICONERROR);
+        Ask(L"Couldn't read the game's textures.", MB_ICONERROR);
         return Outcome::Failed;
     }
     size_t with_alpha = size_t(std::count_if(textures.begin(), textures.end(), [](const Texture& t) { return t.alpha; }));
@@ -735,125 +829,95 @@ Outcome Work() {
     Log("%u textures, %u with transparency, %u of them fonts", unsigned(textures.size()), unsigned(with_alpha),
         unsigned(fonts));
     with_alpha -= fonts;  // the model's share: a font's alpha is drawn again in Combine
-    Status(L"Preparing " + std::to_wstring(textures.size()) + L" textures", 0);
+    Status(L"Reading textures", 0);
     if (!WriteInputs(textures)) return g.cancelled ? Outcome::Cancelled : Outcome::Failed;
     // HDcube is the slower model: the colour is most of the time
-    if (!Upscale("colour", colour_model, L"Upscaling colour (" + std::to_wstring(textures.size()) + L" textures)",
-                 textures.size(), 0, with_alpha ? 800 : 1000) ||
-        !Upscale("alpha", kAnimeModel, L"Upscaling transparency (" + std::to_wstring(with_alpha) + L" textures)",
-                 with_alpha, 800, 1000)) {
+    if (!Upscale("colour", colour_model, L"Upscaling textures", 0, with_alpha ? 800 : 1000) ||
+        !Upscale("alpha", kAnimeModel, L"Upscaling transparency", 800, 1000)) {
         if (g.cancelled) return Outcome::Cancelled;
-        Ask(L"Real-ESRGAN did not finish. It needs a GPU with Vulkan; its output is in tools\\realesrgan.",
+        Ask(L"Upscaling failed. It needs a graphics card that supports Vulkan.",
             MB_ICONERROR);
         return Outcome::Failed;
     }
-    Status(L"Saving the upscaled textures", 0);
+    Status(L"Saving textures", 0);
     int written = Combine(textures);
+    // whole, or the set there was stays as it was
+    bool swapped = !g.cancelled && written == int(textures.size()) && SwapIn();
     std::error_code ec;
-    fs::remove_all(WorkDir(), ec);
-    Log("%d of %u upscaled textures saved in %s", written, unsigned(textures.size()), OutDir().string().c_str());
-    if (!written) return Outcome::Failed;
+    // not when the old set is still in it: it could not be put back either
+    if (swapped || !fs::exists(WorkDir() / "old_ui", ec)) fs::remove_all(WorkDir(), ec);
+    Log("%d of %u upscaled textures saved%s%s", written, unsigned(textures.size()), swapped ? " in " : ", not used",
+        swapped ? OutDir().string().c_str() : "");
+    if (!swapped) {
+        if (g.cancelled) return Outcome::Cancelled;
+        Ask(L"The upscaled textures couldn't be saved. Any you already had are unchanged.", MB_ICONERROR);
+        return Outcome::Failed;
+    }
     app::Get().generated_textures = true;
     app::Save();
-    Status(L"Done: " + std::to_wstring(written) + L" textures. Starting the game", 1000);
+    Status(L"Done! Starting the game", 1000);
     return Outcome::Done;
 }
 
 // ---- the window ----
 
-void FillBox(HDC dc, const RECT& r, COLORREF c) {
-    HBRUSH b = CreateSolidBrush(c);
-    FillRect(dc, &r, b);
-    DeleteObject(b);
-}
-
-void DrawLine(HDC dc, RECT r, const std::wstring& text, COLORREF c, UINT align) {
-    SetTextColor(dc, c);
-    DrawTextW(dc, text.c_str(), int(text.size()), &r, align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
-}
-
 // to the end of the bar at the rate the step has moved it, once it has moved enough to tell
 std::wstring TimeLeft(int permille, int from, int64_t start) {
     int64_t elapsed = NowMs() - start;
-    if (permille - from < 20 || permille >= 1000 || elapsed < 2000) return L"";
-    int64_t left = elapsed * (1000 - permille) / (permille - from) / 1000;
-    if (left < 60) return L"about " + std::to_wstring(std::max<int64_t>(left, 1)) + L" s left";
-    return L"about " + std::to_wstring((left + 30) / 60) + L" min left";
+    if (permille >= 1000) return L"";
+    if (permille - from < 20 || elapsed < 2000) return L"Estimating time";
+    return TimeLeftText(elapsed * (1000 - permille) / (permille - from) / 1000);
 }
 
-void Paint(HDC dc, const RECT& client, int unit) {
-    RECT heading{client.left + unit, client.top + unit, client.right - unit, client.top + unit * 3};
-    RECT stage = heading;
-    OffsetRect(&stage, 0, unit * 2);
-    RECT bar{stage.left, stage.bottom + unit / 2, stage.right, stage.bottom + unit / 2 + unit};
-    RECT bottom{bar.left, bar.bottom + unit / 2, bar.right, bar.bottom + unit / 2 + unit * 2};
-    std::wstring status;
-    int permille, from;
-    int64_t start;
-    {
-        std::lock_guard<std::mutex> l(g.lock);
-        status = g.status;
-        permille = g.permille;
-        from = g.step_from;
-        start = g.step_start;
-    }
-    FillBox(dc, client, kBackground);
-    SetBkMode(dc, TRANSPARENT);
-    DrawLine(dc, heading, L"Upscaling the game's menus, HUD and fonts for this PC.", kText, DT_LEFT);
-    DrawLine(dc, stage, g.cancelled ? std::wstring(L"Stopping; the game starts as it was.") : status, kDim, DT_LEFT);
-    FillBox(dc, bar, kBarEmpty);
-    RECT filled = bar;
-    filled.right = bar.left + LONG(int64_t(bar.right - bar.left) * permille / 1000);
-    FillBox(dc, filled, kBarFull);
-    DrawLine(dc, bottom, std::to_wstring(permille / 10) + L"%", kDim, DT_LEFT);
-    DrawLine(dc, bottom, TimeLeft(permille, from, start), kDim, DT_RIGHT);
+// what the window shows now (tool_window.h)
+app::ProgressView View() {
+    app::ProgressView v;
+    std::lock_guard<std::mutex> l(g.lock);
+    v.heading = L"Upscaling the UI";
+    v.status = g.cancelled ? std::wstring(L"Cancelling") : g.status;
+    v.stage = g.step;
+    v.fraction = float(g.permille) / 1000.0f;
+    v.left = std::to_wstring(g.permille / 10) + L"%";
+    v.right = TimeLeft(g.permille, g.step_from, g.step_start);
+    return v;
 }
 
 LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
-        case WM_PAINT: {  // painted off screen, then copied, so the bar does not flicker
-            PAINTSTRUCT ps;
-            HDC dc = BeginPaint(hwnd, &ps);
-            RECT client;
-            GetClientRect(hwnd, &client);
-            HDC memory = CreateCompatibleDC(dc);
-            HBITMAP bitmap = CreateCompatibleBitmap(dc, client.right, client.bottom);
-            HGDIOBJ old_bitmap = SelectObject(memory, bitmap);
-            HGDIOBJ old_font = SelectObject(memory, g.font);
-            Paint(memory, client, MulDiv(10, GetDpiForWindow(hwnd), 96));
-            BitBlt(dc, 0, 0, client.right, client.bottom, memory, 0, 0, SRCCOPY);
-            SelectObject(memory, old_font);
-            SelectObject(memory, old_bitmap);
-            DeleteObject(bitmap);
-            DeleteDC(memory);
-            EndPaint(hwnd, &ps);
+        case WM_TIMER:
+            kToolWindows.paint(hwnd, View());
+            return 0;
+        case WM_NCHITTEST: {  // without a title bar the window is moved by its panel
+            POINT at{short(LOWORD(lp)), short(HIWORD(lp))};
+            ScreenToClient(hwnd, &at);
+            return kToolWindows.hit(hwnd, at.x, at.y, View()) == app::WindowHit::Drag ? HTCAPTION : HTCLIENT;
+        }
+        case WM_LBUTTONUP: {
+            app::WindowHit hit = kToolWindows.hit(hwnd, short(LOWORD(lp)), short(HIWORD(lp)), View());
+            if (hit == app::WindowHit::Close) PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            if (hit == app::WindowHit::Minimise) ShowWindow(hwnd, SW_MINIMIZE);
             return 0;
         }
-        case WM_ERASEBKGND:
-            return 1;
-        case WM_TIMER:
-            InvalidateRect(hwnd, nullptr, FALSE);
-            return 0;
         case kFinished:
             DestroyWindow(hwnd);
             return 0;
         case WM_CLOSE: {  // the worker sees it, ends the upscaler and finishes; the game starts as it was
-            const wchar_t* question = L"Stop upscaling the UI? The game starts again without the new textures, and "
-                                      L"you can build them later from the quick menu (F1).";
-            if (!g.cancelled && MessageBoxW(hwnd, question, app::kGame.title, MB_YESNO | MB_ICONQUESTION) == IDYES) {
+            const wchar_t* question = L"Cancel upscaling? You can start it again from the quick menu (F1).";
+            if (!g.cancelled && ToolMessage(hwnd, question, MB_YESNO | MB_ICONQUESTION) == IDYES) {
                 g.cancelled = true;
                 if (HANDLE child = g.child.load()) TerminateProcess(child, 1);
             }
             return 0;
         }
         case WM_DESTROY:
+            kToolWindows.close(hwnd);
             PostQuitMessage(0);
             return 0;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-// centred on the primary monitor, sized for its DPI, in the message font
+// centred on the primary monitor, sized for its DPI
 void MakeWindow() {
     HINSTANCE inst = GetModuleHandleW(nullptr);
     WNDCLASSEXW wc{sizeof wc};
@@ -865,16 +929,13 @@ void MakeWindow() {
     wc.lpszClassName = class_name.c_str();
     RegisterClassExW(&wc);
     UINT dpi = GetDpiForSystem();
-    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-    RECT r{0, 0, MulDiv(560, int(dpi), 96), MulDiv(130, int(dpi), 96)};
-    AdjustWindowRectExForDpi(&r, style, FALSE, 0, dpi);
-    int w = r.right - r.left, h = r.bottom - r.top;
-    int x = (GetSystemMetrics(SM_CXSCREEN) - w) / 2, y = (GetSystemMetrics(SM_CYSCREEN) - h) / 2;
-    g.window = CreateWindowExW(0, wc.lpszClassName, app::kGame.title, style, x, y, w, h, nullptr, nullptr, inst, nullptr);
-    NONCLIENTMETRICSW metrics{sizeof metrics};
-    SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof metrics, &metrics, 0, dpi);
-    g.font = CreateFontIndirectW(&metrics.lfMessageFont);
-    SetTimer(g.window, 1, 100, nullptr);
+    int w = 0, h = 0;
+    kToolWindows.size(dpi, w, h);
+    g.window = CreateWindowExW(WS_EX_LAYERED | WS_EX_APPWINDOW, wc.lpszClassName, app::kGame.title,
+                               WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX, (GetSystemMetrics(SM_CXSCREEN) - w) / 2,
+                               (GetSystemMetrics(SM_CYSCREEN) - h) / 2, w, h, nullptr, nullptr, inst, nullptr);
+    kToolWindows.paint(g.window, View());
+    SetTimer(g.window, 1, 66, nullptr);  // as often as the sparks change
     ShowWindow(g.window, SW_SHOW);
     SetForegroundWindow(g.window);
 }
@@ -882,7 +943,9 @@ void MakeWindow() {
 void StartGame() {
     wchar_t exe[MAX_PATH];
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
-    std::wstring command = L"\"" + std::wstring(exe) + L"\"";
+    // the words are drawn on the way into the game: it goes on as it was started
+    std::wstring command = g.words ? std::wstring(GetCommandLineW()) + L" " + kWordsTried
+                                   : L"\"" + std::wstring(exe) + L"\"";
     STARTUPINFOW si{sizeof si};
     PROCESS_INFORMATION pi{};
     if (CreateProcessW(exe, command.data(), nullptr, nullptr, FALSE, 0, nullptr, app::ExeDir().c_str(), &si, &pi)) {
@@ -893,22 +956,21 @@ void StartGame() {
 
 }  // namespace
 
-bool SetMenuFont(bool typeface) {
-    std::ifstream in(FontDir() / kFontName);
-    std::string name;
-    std::error_code ec;
-    if (!std::getline(in, name) || name.empty()) return false;
-    fs::path from = FontDir() / (typeface ? kFontTypeface : kFontOriginal);
-    if (typeface && !fs::exists(from, ec)) from = FontDir() / kFontOriginal;
-    if (!fs::exists(from, ec)) return false;
-    fs::copy_file(from, OutDir() / name, fs::copy_options::overwrite_existing, ec);
-    if (ec) LOGW("upscaled UI: the menu font could not be put in place: %s", ec.message().c_str());
-    return !ec;
-}
+bool SetMenuFont(bool typeface) { return PutMenuFont(FontDir(), OutDir(), typeface); }
 
 bool MenuTypefaceBuilt() {
     std::error_code ec;
     return fs::exists(FontDir() / kFontTypeface, ec);
+}
+
+bool WordsWanted() {
+    std::error_code ec;
+    if (std::wcsstr(GetCommandLineW(), kWordsTried)) return false;
+    if (!app::Get().generated_textures || !UpscaledUiBuilt()) return false;  // off: when it is on again
+    if (FontsDir().empty() || !fs::exists(FontsDir() / kWordsTypeface, ec)) return false;
+    int version = 0;
+    std::ifstream(FontDir() / kWordsDone) >> version;
+    return version < kWordsVersion;
 }
 
 bool UpscaleUiAsked() { return std::wcsstr(GetCommandLineW(), L"--upscale-ui") != nullptr; }
@@ -938,15 +1000,18 @@ bool StartUiUpscale() {
     return true;
 }
 
-void RunUiUpscale() {
+void RunUiUpscale(bool words) {
     std::error_code ec;
+    g.words = words;
     fs::create_directories(ToolDir(), ec);
-    g.log = _wfopen((ToolDir() / "upscale.log").c_str(), L"w");
-    Log("upscaling the UI %ux into %s", kScale, OutDir().string().c_str());
+    g.log = _wfopen((ToolDir() / (words ? "words.log" : "upscale.log")).c_str(), L"w");
+    if (words) Log("drawing the words of the images in %s", OutDir().string().c_str());
+    else Log("upscaling the UI %ux into %s", kScale, OutDir().string().c_str());
+    input::Init();  // the questions take a controller
     MakeWindow();
     Outcome outcome = Outcome::Failed;
     std::thread worker([&outcome] {
-        outcome = Work();
+        outcome = g.words ? WorkWords() : Work();
         PostMessageW(g.window, kFinished, 0, 0);
     });
     MSG msg;
@@ -955,7 +1020,6 @@ void RunUiUpscale() {
         DispatchMessageW(&msg);
     }
     worker.join();
-    if (g.font) DeleteObject(g.font);
     Log("%s", outcome == Outcome::Done ? "done" : outcome == Outcome::Cancelled ? "cancelled" : "failed");
     if (g.log) std::fclose(g.log);
     logx::Flush();

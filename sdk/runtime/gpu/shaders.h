@@ -17,8 +17,9 @@ struct TexInfo {
     uint8_t flags = 0;   // kTexWide, kTexTarget; bits 0 and 1 are a backend extension's
 };
 enum : uint8_t {
-    kTexWide = 4,    // an upscaled target shrunk by the pass: each tap averaged over console texels
+    kTexWide = 4,    // an upscaled target shrunk or blurred by the pass: each tap averaged over console texels
     kTexTarget = 8,  // a render target, read where the console's pixel offset puts it (DrawConstants::rtshift)
+    kTexSign = 16,   // times TextureDesc::sign, bits 4 to 7
 };
 
 struct PixelKey {
@@ -34,12 +35,16 @@ struct PixelKey {
     uint32_t proj = 0;       // fixed function: bit per stage sampled at coordinates divided by w
     uint32_t quad = 0;       // a screen quad: QuadHlsl
     uint32_t alphatest = 0;  // alpha test on: only then may the shader discard, which turns off early depth tests
+    uint32_t variant = 0;    // ShaderHooks::PixelVariant
+    uint32_t cutout = 0;     // fixed function: bit per stage whose filtered colour is taken from opaque texels alone
+                             // (last, not where upstream has it: shader_warm.cpp's lists read keys from before it)
     bool operator==(const PixelKey& o) const;
 };
 
 uint64_t Hash(const void* p, size_t n, uint64_t h = 1469598103934665603ull);
 
-PixelKey MakePixelKey(const State& s, const TexInfo tex[4]);
+// packs: bit per stage that samples a replacement texture, whose transparent texels have their neighbours' colour
+PixelKey MakePixelKey(const State& s, const TexInfo tex[4], uint32_t packs = 0);
 // the stages whose bound texture the draw's pixel stage reads, a bit each: a texture left bound on a stage the draw
 // does not use (past a disabled one, or with ops that read no texture) is not
 uint32_t SampledStages(const State& s, const TexInfo tex[4]);
@@ -61,15 +66,18 @@ struct FixedKey {
                            // diffuse, specular, ambient, emissive (material when the vertex lacks that colour); bit 16
                            // point sprites (kFixedSprite: the point size into oPts, DrawConstants::psize)
     uint32_t types = 0;    // D3DLIGHTTYPE per light, 2 bits each, 0 off
+    uint32_t screen = 0;   // positions as programs on GetProjectionViewportMatrix compute them, so EQUAL passes match
     uint32_t tex[4] = {};  // per stage: coordinate set, texgen at bit 4, D3DTTFF count at bit 8, projected bit 11, set size at bit 12
 };
 constexpr uint32_t kFixedSprite = 1u << 16;  // FixedKey::light: fixed function point sprites
 FixedKey MakeFixedKey(const State& s);
+bool ScreenPositions(const State& s);  // FixedKey::screen
 std::string FixedVertexHlsl(uint16_t regs, bool pretransformed, uint64_t decode = 0, const FixedKey& f = {});
 std::string PixelHlsl(const PixelKey& k);
 // a screen quad's vertex or pixel shader: texture coordinates as the quad was drawn, before its far edges were pulled
 // out, and no further out than the console's first and last pixel centres across it
 std::string QuadHlsl(std::string s);
+std::string QuadHlsl(std::string s, const PixelKey* k);  // k: a pixel shader's key, null for a vertex shader
 // depth stored reversed (1 at the near clip, 0 at the far one) from DrawConstants::zparams, for a vertex shader
 std::string ReversedDepthHlsl(std::string s);
 // a program that writes screen positions itself: the offset the console's library adds taken back out, so they land
@@ -93,6 +101,11 @@ struct ShaderHooks {
     virtual std::string Fetched(const TexInfo&, int) const { return {}; }
     // outc to the target, after the alpha test
     virtual std::string Output() const;
+    // which version of its shaders a draw takes, 0 the console's; Vertex and Pixel write the others from its HLSL
+    virtual uint32_t VertexVariant(const State&) const { return 0; }
+    virtual uint32_t PixelVariant(const State&) const { return 0; }
+    virtual std::string Vertex(std::string hlsl, uint32_t /*variant*/) const { return hlsl; }
+    virtual std::string Pixel(std::string hlsl, uint32_t /*variant*/) const { return hlsl; }
 };
 inline const ShaderHooks* g_shader_hooks = nullptr;
 inline bool g_reversed_depth = false;  // the renderer stores depth reversed: shadow compares turn r with it

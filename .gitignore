@@ -30,8 +30,13 @@ settings.toml
 /textures/
 /shader_cache/
 /shadercache/
+/update/
 shaders.list
 gunvalkyrie.log
+
+# the renders the art's scripts leave (art/blender/make.py)
+/art/blender/work/
+__pycache__/
 
 # editors
 .vs/

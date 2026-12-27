@@ -11,10 +11,13 @@
 #include <windows.h>
 #endif
 
+#include <algorithm>
 #include <string>
 #include <system_error>
+#include <vector>
 
 #include "app/app.h"
+#include "common/ui_art.h"
 #include "core/log.h"
 #include "imgui.h"
 
@@ -23,38 +26,46 @@ namespace gv {
 namespace fs = std::filesystem;
 
 namespace {
-ImFont* g_font = nullptr;
-ImFont* g_bold = nullptr;
-ImFont* g_text = nullptr;
+// The letters are made at a ladder of sizes and drawn from the nearest made larger: the atlas has no smaller copies, and
+// letters shrunk far blur. Up to the largest drawn: the sign over the quick menu, a question's few words alone.
+constexpr float kSizes[] = {14, 18, 23, 29, 38, 50, 66, 88, 116};
+std::vector<ImFont*> g_fonts;  // smallest first
 
-constexpr float kSize = 64.0f;  // drawn at any size from this
-
-ImFont* Add(const fs::path& path) {
+// one file at every size up to the largest, its letters set apart by that share of their size; false when it is not there
+bool Add(const fs::path& path, float spacing, float largest) {
     std::error_code ec;
-    if (path.empty() || !fs::exists(path, ec)) return nullptr;
+    if (path.empty() || !fs::exists(path, ec)) return false;
     ImFontConfig config;
     config.OversampleH = 2;
     std::u8string utf8 = path.u8string();
-    return ImGui::GetIO().Fonts->AddFontFromFileTTF(reinterpret_cast<const char*>(utf8.c_str()), kSize, &config);
+    for (float size : kSizes) {
+        config.GlyphExtraSpacing.x = size * spacing;
+        ImFont* f = ImGui::GetIO().Fonts->AddFontFromFileTTF(reinterpret_cast<const char*>(utf8.c_str()), size, &config);
+        if (f) g_fonts.push_back(f);
+        if (size >= largest) break;
+    }
+    return !g_fonts.empty();
 }
 
 #ifdef _WIN32
 // Segoe UI (bold), else Arial bold, from the Windows fonts folder
-ImFont* AddWindowsFont() {
+bool AddWindowsFont(float largest) {
     wchar_t dir[MAX_PATH] = {};
-    if (!GetWindowsDirectoryW(dir, MAX_PATH)) return nullptr;
+    if (!GetWindowsDirectoryW(dir, MAX_PATH)) return false;
     for (const wchar_t* name : {L"\\Fonts\\segoeuib.ttf", L"\\Fonts\\segoeui.ttf", L"\\Fonts\\arialbd.ttf"})
-        if (ImFont* f = Add(fs::path(std::wstring(dir) + name))) return f;
-    return nullptr;
+        if (Add(fs::path(std::wstring(dir) + name), 0, largest)) return true;
+    return false;
 }
 #else
-ImFont* AddWindowsFont() { return nullptr; }
+bool AddWindowsFont(float) { return false; }
 #endif
 }  // namespace
 
-ImFont* UiFont() { return g_font; }
-ImFont* UiBoldFont() { return g_bold ? g_bold : g_font; }
-ImFont* UiTextFont() { return g_text ? g_text : g_font; }
+ImFont* UiFont(float size) {
+    for (ImFont* f : g_fonts)
+        if (f->FontSize >= size * 0.97f) return f;
+    return g_fonts.empty() ? nullptr : g_fonts.back();
+}
 
 fs::path FontsDir() {
     fs::path dir = app::ExeDir();
@@ -67,20 +78,17 @@ fs::path FontsDir() {
     return {};
 }
 
-void LoadUiFont() {
+void LoadUiFont(float menu, float panel) {
+    g_fonts.clear();  // another context's (tool_window.cpp), gone with it
     ImGuiIO& io = ImGui::GetIO();
-    if (io.Fonts->Fonts.empty()) io.Fonts->AddFontDefault();  // the first is the default, the FPS counter's
+    if (io.Fonts->Fonts.empty()) io.Fonts->AddFontDefault();  // the first is the default, debug mode's clock's
     fs::path dir = FontsDir();
-    if (!dir.empty()) {
-        g_font = Add(dir / "okolaksRegular.ttf");
-        g_bold = Add(dir / "okolaksBold.ttf");
-        g_text = Add(dir / "ipam.ttf");
+    float largest = std::max(menu * 4.3f, panel * 4.7f);
+    if (dir.empty() || !Add(dir / "Eden Mills Bd.otf", 0.035f, largest)) {  // the game sets its labels a little wide too
+        LOGW("quick menu: the fonts folder's Eden Mills Bd.otf was not found, Windows' font instead");
+        AddWindowsFont(largest);
     }
-    if (!g_font) {
-        LOGW("quick menu: the fonts folder's okolaksRegular.ttf was not found, Windows' font instead");
-        g_font = AddWindowsFont();
-        g_bold = nullptr;
-    }
+    art::Place(menu, panel);
 }
 
 }  // namespace gv

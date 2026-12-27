@@ -219,7 +219,7 @@ D3D12_CPU_DESCRIPTOR_HANDLE PostAA::Rtv(uint32_t i) const {
 }
 
 // edges_, weights_ and out_ at w x h, made again when the frame's size changes; the old ones go once the GPU is done
-bool PostAA::EnsureTargets(Context& c, uint32_t w, uint32_t h) {
+bool PostAA::EnsureTargets(PassContext& c, uint32_t w, uint32_t h) {
     ID3D12Device* dev = c.Device();
     if (!rtv_heap_) {
         D3D12_DESCRIPTOR_HEAP_DESC hd{};
@@ -252,7 +252,7 @@ bool PostAA::EnsureTargets(Context& c, uint32_t w, uint32_t h) {
 }
 
 // SMAA's area and search textures, copied in by the frame's command list
-bool PostAA::EnsureLookups(Context& c) {
+bool PostAA::EnsureLookups(PassContext& c) {
     if (area_.res) return true;
     if (lookups_failed_) return false;
     lookups_failed_ = true;
@@ -321,7 +321,7 @@ bool PostAA::EnsureLookups(Context& c) {
     return true;
 }
 
-ID3D12Resource* PostAA::Fxaa(Context& c, ID3D12Resource* src, DXGI_FORMAT fmt, uint32_t w, uint32_t h) {
+ID3D12Resource* PostAA::Fxaa(PassContext& c, ID3D12Resource* src, DXGI_FORMAT fmt, uint32_t w, uint32_t h) {
     float p[8] = {1.0f / float(w), 1.0f / float(h), float(w), float(h)};
     ID3D12Resource* in[3] = {src, nullptr, nullptr};
     DXGI_FORMAT in_fmt[3] = {fmt, kOutFormat, kOutFormat};
@@ -336,7 +336,7 @@ ID3D12Resource* PostAA::Fxaa(Context& c, ID3D12Resource* src, DXGI_FORMAT fmt, u
     return out_.res.Get();
 }
 
-ID3D12Resource* PostAA::Smaa(Context& c, ID3D12Resource* src, DXGI_FORMAT fmt, uint32_t w, uint32_t h) {
+ID3D12Resource* PostAA::Smaa(PassContext& c, ID3D12Resource* src, DXGI_FORMAT fmt, uint32_t w, uint32_t h) {
     if (!EnsureLookups(c)) {
         smaa_failed_ = true;
         LOGE("aa: no SMAA lookup textures, the frame goes without");
@@ -381,7 +381,7 @@ ID3D12Resource* PostAA::Smaa(Context& c, ID3D12Resource* src, DXGI_FORMAT fmt, u
     return out_.res.Get();
 }
 
-ID3D12Resource* PostAA::Apply(Context& c, ID3D12Resource* src, DXGI_FORMAT& fmt, uint32_t w, uint32_t h,
+ID3D12Resource* PostAA::Apply(PassContext& c, ID3D12Resource* src, DXGI_FORMAT& fmt, uint32_t w, uint32_t h,
                               uint32_t mode) {
     if (mode != logged_mode_) {
         logged_mode_ = mode;

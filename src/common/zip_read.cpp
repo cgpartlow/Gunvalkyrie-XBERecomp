@@ -1,7 +1,9 @@
 // zip_read.h: the central directory, local headers, and an inflater in the manner of Mark Adler's puff (canonical
-// Huffman codes decoded a bit at a time from per-length counts, which is plenty for a few megabytes)
+// Huffman codes decoded from per-length counts), with the short codes looked up whole
 #include "common/zip_read.h"
 
+#include <algorithm>
+#include <array>
 #include <cstring>
 
 namespace gv::zip {
@@ -16,16 +18,15 @@ constexpr uint32_t kCentralSig = 0x02014B50;  // central directory entry
 constexpr uint32_t kLocalSig = 0x04034B50;    // local file header
 
 uint32_t Crc32(const uint8_t* p, size_t n) {
-    static uint32_t table[256];
-    static bool made = false;
-    if (!made) {
+    static const std::array<uint32_t, 256> table = [] {
+        std::array<uint32_t, 256> t{};
         for (uint32_t i = 0; i < 256; i++) {
             uint32_t c = i;
             for (int k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-            table[i] = c;
+            t[i] = c;
         }
-        made = true;
-    }
+        return t;
+    }();
     uint32_t c = 0xFFFFFFFFu;
     for (size_t i = 0; i < n; i++) c = table[(c ^ p[i]) & 0xFF] ^ (c >> 8);
     return c ^ 0xFFFFFFFFu;
@@ -34,39 +35,48 @@ uint32_t Crc32(const uint8_t* p, size_t n) {
 // ---- inflate ----
 
 constexpr int kMaxBits = 15;
+constexpr int kFastBits = 10;  // codes this short, nearly all of them, are looked up whole
 
 struct Huffman {
-    uint16_t count[kMaxBits + 1];  // codes of each length
-    uint16_t symbol[288];          // symbols in canonical order
+    uint16_t count[kMaxBits + 1];   // codes of each length
+    uint16_t symbol[288];           // symbols in canonical order
+    uint16_t fast[1 << kFastBits];  // by the next bits: a symbol << 4 | its code's length, 0 for a longer code
 };
 
 struct Bits {
     const uint8_t* in;
     size_t size;
     size_t at = 0;
-    uint32_t buf = 0;
-    int have = 0;
+    uint64_t buf = 0;
+    int have = 0;  // bits in buf, those past the data's end not counted
     bool bad = false;
 
-    int Get(int n) {
-        uint32_t v = buf;
-        while (have < n) {
-            if (at >= size) {
-                bad = true;
-                return 0;
-            }
-            v |= uint32_t(in[at++]) << have;
+    void Fill() {
+        while (have <= 56 && at < size) {
+            buf |= uint64_t(in[at++]) << have;
             have += 8;
         }
-        buf = v >> n;
+    }
+    void Drop(int n) {
+        if (n > have) {
+            bad = true;
+            return;
+        }
+        buf >>= n;
         have -= n;
-        return int(v & ((1u << n) - 1));
+    }
+    int Get(int n) {
+        if (have < n) Fill();
+        int v = int(buf & ((uint64_t(1) << n) - 1));
+        Drop(n);
+        return bad ? 0 : v;
     }
 };
 
 // 0 complete, > 0 incomplete (allowed for a single code), < 0 over-subscribed
 int Build(Huffman& h, const uint8_t* lengths, int n) {
     std::memset(h.count, 0, sizeof(h.count));
+    std::memset(h.fast, 0, sizeof(h.fast));
     for (int s = 0; s < n; s++) h.count[lengths[s]]++;
     if (h.count[0] == n) return 0;
     int left = 1;
@@ -75,21 +85,38 @@ int Build(Huffman& h, const uint8_t* lengths, int n) {
         left -= h.count[len];
         if (left < 0) return left;
     }
-    uint16_t offs[kMaxBits + 1];
-    offs[1] = 0;
-    for (int len = 1; len < kMaxBits; len++) offs[len + 1] = uint16_t(offs[len] + h.count[len]);
-    for (int s = 0; s < n; s++)
-        if (lengths[s]) h.symbol[offs[lengths[s]]++] = uint16_t(s);
+    uint16_t offs[kMaxBits + 1], code[kMaxBits + 1];
+    offs[1] = code[1] = 0;
+    for (int len = 1; len < kMaxBits; len++) {
+        offs[len + 1] = uint16_t(offs[len] + h.count[len]);
+        code[len + 1] = uint16_t((code[len] + h.count[len]) << 1);
+    }
+    for (int s = 0; s < n; s++) {
+        int len = lengths[s];
+        if (!len) continue;
+        h.symbol[offs[len]++] = uint16_t(s);
+        uint32_t c = code[len]++, turned = 0;  // the first bit of a code is the lowest of the data's
+        if (len > kFastBits) continue;
+        for (int k = 0; k < len; k++) turned |= (c >> k & 1) << (len - 1 - k);
+        for (uint32_t k = turned; k < (1u << kFastBits); k += 1u << len) h.fast[k] = uint16_t(s << 4 | len);
+    }
     return left;
 }
 
 int Decode(Bits& b, const Huffman& h) {
+    if (b.have < kMaxBits) b.Fill();
+    if (int e = h.fast[b.buf & ((1u << kFastBits) - 1)]; e) {
+        b.Drop(e & 15);
+        return b.bad ? -1 : e >> 4;
+    }
     int code = 0, first = 0, index = 0;
     for (int len = 1; len <= kMaxBits; len++) {
-        code |= b.Get(1);
-        if (b.bad) return -1;
+        code |= int(b.buf >> (len - 1) & 1);
         int count = h.count[len];
-        if (code - count < first) return h.symbol[index + (code - first)];
+        if (code - count < first) {
+            b.Drop(len);
+            return b.bad ? -1 : h.symbol[index + (code - first)];
+        }
         index += count;
         first += count;
         first <<= 1;
@@ -106,12 +133,25 @@ const uint16_t kDistBase[30] = {1,   2,   3,   4,   5,   7,    9,    13,   17,  
 const uint16_t kDistExtra[30] = {0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6,
                                  6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13};
 
-bool Codes(Bits& b, std::vector<uint8_t>& out, const Huffman& lens, const Huffman& dists) {
+// what is unpacked so far: the bytes grow ahead of the n written, and are cut to them at the end
+struct Out {
+    std::vector<uint8_t>& bytes;
+    size_t n;
+
+    void Room(size_t more) {
+        if (bytes.size() < n + more) bytes.resize(std::max(bytes.capacity(), bytes.size() * 2 + more + 4096));
+    }
+};
+
+bool Codes(Bits& b, Out& to_bytes, const Huffman& lens, const Huffman& dists) {
+    std::vector<uint8_t>& out = to_bytes.bytes;
+    size_t& n = to_bytes.n;
     for (;;) {
         int sym = Decode(b, lens);
         if (sym < 0) return false;
+        to_bytes.Room(258);
         if (sym < 256) {
-            out.push_back(uint8_t(sym));
+            out[n++] = uint8_t(sym);
             continue;
         }
         if (sym == 256) return true;
@@ -121,43 +161,47 @@ bool Codes(Bits& b, std::vector<uint8_t>& out, const Huffman& lens, const Huffma
         int ds = Decode(b, dists);
         if (ds < 0 || ds >= 30) return false;
         size_t dist = kDistBase[ds] + size_t(b.Get(kDistExtra[ds]));
-        if (b.bad || dist > out.size()) return false;
-        size_t from = out.size() - dist;
-        for (size_t i = 0; i < len; i++) out.push_back(out[from + i]);
+        if (b.bad || dist > n) return false;
+        uint8_t* to = &out[n];
+        const uint8_t* from = to - dist;
+        if (dist >= len) std::memcpy(to, from, len);
+        else
+            for (size_t i = 0; i < len; i++) to[i] = from[i];  // it repeats itself
+        n += len;
     }
 }
 
-bool Stored(Bits& b, std::vector<uint8_t>& out) {
+bool Stored(Bits& b, Out& out) {
+    b.at -= size_t(b.have / 8);  // back to the byte the block's length starts at
     b.buf = 0;
-    b.have = 0;  // to the byte boundary
+    b.have = 0;
     if (b.at + 4 > b.size) return false;
     uint32_t len = Le16(b.in + b.at), nlen = Le16(b.in + b.at + 2);
     b.at += 4;
     if (len != (~nlen & 0xFFFF) || b.at + len > b.size) return false;
-    out.insert(out.end(), b.in + b.at, b.in + b.at + len);
+    out.Room(len);
+    if (len) std::memcpy(out.bytes.data() + out.n, b.in + b.at, len);
+    out.n += len;
     b.at += len;
     return true;
 }
 
-bool Fixed(Bits& b, std::vector<uint8_t>& out) {
-    static Huffman lens, dists;
-    static bool made = false;
-    if (!made) {
-        uint8_t l[288];
-        int s = 0;
-        for (; s < 144; s++) l[s] = 8;
-        for (; s < 256; s++) l[s] = 9;
-        for (; s < 280; s++) l[s] = 7;
-        for (; s < 288; s++) l[s] = 8;
-        Build(lens, l, 288);
-        for (s = 0; s < 30; s++) l[s] = 5;
-        Build(dists, l, 30);
-        made = true;
-    }
-    return Codes(b, out, lens, dists);
+bool Fixed(Bits& b, Out& out) {
+    struct Codebook {
+        Huffman lens, dists;
+        Codebook() {
+            uint8_t l[288];
+            for (int s = 0; s < 288; s++) l[s] = uint8_t(s < 144 ? 8 : s < 256 ? 9 : s < 280 ? 7 : 8);
+            Build(lens, l, 288);
+            for (int s = 0; s < 30; s++) l[s] = 5;
+            Build(dists, l, 30);
+        }
+    };
+    static const Codebook book;  // made once, whichever thread asks first
+    return Codes(b, out, book.lens, book.dists);
 }
 
-bool Dynamic(Bits& b, std::vector<uint8_t>& out) {
+bool Dynamic(Bits& b, Out& out) {
     static const uint8_t kOrder[19] = {16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15};
     int nlen = b.Get(5) + 257, ndist = b.Get(5) + 1, ncode = b.Get(4) + 4;
     if (b.bad || nlen > 286 || ndist > 30) return false;
@@ -198,15 +242,17 @@ bool Dynamic(Bits& b, std::vector<uint8_t>& out) {
 
 }  // namespace
 
-bool Inflate(const uint8_t* in, size_t size, std::vector<uint8_t>& out) {
+bool Inflate(const uint8_t* in, size_t size, std::vector<uint8_t>& bytes) {
     Bits b{in, size};
-    for (;;) {
-        int last = b.Get(1), type = b.Get(2);
-        if (b.bad) return false;
-        bool ok = type == 0 ? Stored(b, out) : type == 1 ? Fixed(b, out) : type == 2 ? Dynamic(b, out) : false;
-        if (!ok) return false;
-        if (last) return true;
+    Out out{bytes, bytes.size()};
+    bool ok = true, last = false;
+    while (ok && !last) {
+        last = b.Get(1) != 0;
+        int type = b.Get(2);
+        ok = !b.bad && (type == 0 ? Stored(b, out) : type == 1 ? Fixed(b, out) : type == 2 ? Dynamic(b, out) : false);
     }
+    bytes.resize(out.n);
+    return ok;
 }
 
 bool List(const std::vector<uint8_t>& a, std::vector<Entry>& out) {

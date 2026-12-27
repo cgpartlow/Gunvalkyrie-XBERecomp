@@ -3,12 +3,9 @@
 #include <filesystem>
 #include <mutex>
 #include <string>
-#include <utility>
 #include <vector>
 
-namespace input {
-struct Pad;
-}
+#include "app/game_info.h"
 
 // the host side: window, settings
 namespace app {
@@ -30,16 +27,19 @@ inline const char* RendererName(Renderer r) {
 Renderer DefaultRenderer();  // Vulkan on Wine and Proton, Direct3D 12 where it runs, else Direct3D 11
 
 struct Settings {
+    std::string monitor;  // a Monitor::device, empty for the primary
     DisplayMode display_mode = DisplayMode::Borderless;
     uint32_t width = 0, height = 0;  // 0 is the desktop mode
     uint32_t render_percent = 100;   // of the output height
-    uint32_t fps_cap = 60;           // 0 unlimited, kFpsCapRefresh the monitor's refresh rate
+    // 0 unlimited, kFpsCapRefresh the monitor's refresh rate
+    uint32_t fps_cap = kGame.title_frame_rate ? kFpsCapRefresh : 60;
+    uint32_t colour_blind = 0;       // 0 off, 1 protanopia, 2 deuteranopia, 3 tritanopia
     bool vsync = true;
     bool hdr_output = true;          // HDR10 on a display with Windows HDR on
-    Renderer renderer = DefaultRenderer();  // one that fails to start, or loses the GPU, gives way to the others
+    uint32_t msaa = 0;               // samples a pixel: 2, 4 or 8, 0 off
     uint32_t aniso = 0;              // 0 as the game asks
+    Renderer renderer = DefaultRenderer();  // one that fails to start, or loses the GPU, gives way to the others
     uint32_t anti_aliasing = 0;      // over the finished frame: 0 off, 1 FXAA, 2 SMAA (gpu/aa.h)
-    uint32_t msaa = 1;               // samples per pixel the screen's 3D is drawn with: 1 (off), 2, 4 or 8
     bool custom_textures = true;     // images in textures\replacement\ beside the exe replace the game's
     bool generated_textures = true;  // and those in textures\generated\, packs the game's own tools made on this PC
     bool native_texel_passes = true;  // a small target the title works out texel for texel from its own textures (its
@@ -49,23 +49,27 @@ struct Settings {
     bool ui_bilinear = false;        // screen space draws (HUD, menus, text) read their textures filtered, not as the title asks
     bool dump_textures = false;      // each texture once into textures\dumps\ beside the exe
     uint32_t texture_dump_format = 0;  // 0 PNG, 1 DDS
+    bool async_shaders = true;         // draws wait for new shaders and pipelines off the render thread
+    bool pause_on_focus_loss = true;   // the game and its sound stop while the window is in the background
     uint32_t audio_output = 0;         // audio::kOutputAuto, Stereo, Surround or Mono
     bool console_distance = true;      // 3D voices fade with distance by the XDK library's curve and rolloff factors
-                                       // (xdk/dsound.cpp LibraryAttenuation), else min / distance as before
+                                       // (xdk/dsound.cpp DistanceLevel: XDK 4134's own curve), else the later libraries' curve
     bool console_reverb = true;        // the reverb's parameters from the title's own library conversion when its
                                        // config names it (xdk/dsound.cpp LibraryReverb), else worked out on the host
     bool sub_lowpass = true;           // on 5.1 the sub low-passed at 120 Hz as the console's Dolby Digital carried it
-                                       // (audio/xaudio2.cpp SubLowpass), else full range as before
-    bool console_voice = true;         // voice levels in the voice processor's 1/64 dB steps, glided over its 32-sample
-                                       // frame (xdk/dsound.cpp RegisterLevel, AudibleLanes), else exact and ramped
-                                       // across each block as before
-    bool console_hrtf = true;          // mono 3D voices through the title's own HRTF filters when it asks for them
-                                       // (audio/hrtf.h), else by the interaural delay alone as before
+                                       // (audio/sub_filter.h), else full range
+    bool console_voice = true;         // voice levels in the voice processor's 1/64 dB steps (xdk/dsound.cpp
+                                       // SlotGain), else exact
+    bool console_hrtf = true;          // mono 3D voices through the title's own HRTF filters (xdk/hrtf.h) and, for
+                                       // XDK 4134, the azimuth alone; else both ears unfiltered
     uint32_t aspect = 0;               // kAspectAuto, kAspect4x3 or kAspect16x9: the TV the console reports (Widescreen)
     bool ultrawide = true;             // an output wider than 16:9 is filled (DisplayAspect), else 16:9 between bars
     bool frame_interpolation = true;  // GameInfo::logic_rate: frames drawn between the game's, up to the fps cap
-    uint32_t cutscene_zoom = kCutsceneFill;  // letterboxed cutscenes on a wide frame: zoomed to fill it, to the
-                                             // console's width between thinner bands (fit), or as drawn (off)
+    bool skip_unseen_pass = true;     // with it, the GPU leaves out each frame's first time through, never shown, when
+                                      // nothing of it was read back (Direct3D 12). In the file as draw_unseen_pass,
+                                      // the other way round
+    uint32_t cutscene_zoom = kCutsceneFit;  // letterboxed cutscenes on a wide frame: zoomed to the console's width
+                                            // between thinner bands (fit), to fill it, or as drawn (off)
     std::string join_ip;                   // co-op: a host past the LAN the system link search also asks
     std::string game_path;  // UTF-8: where the game is when not in assets (a folder or a disc image), chosen when
                             // FindGame found none (game_files.cpp)
@@ -82,6 +86,15 @@ struct Mode {
 };
 Mode Desktop();
 Mode Output();
+Mode CachedOutput();  // Output, cheap enough to ask every frame
+struct Monitor {
+    std::string device;  // \\.\DISPLAY1
+    int number;          // Windows' own number for it
+    Mode desktop;
+    bool primary;
+};
+std::vector<Monitor> Monitors();               // the connected ones in number order, never empty
+void* FindMonitor(const std::string& device);  // HMONITOR, the primary for empty or an unplugged one
 float RenderScale(uint32_t guest_height);
 // the console reports a widescreen TV and the frame is shown 16:9, else 4:3 as on a 4:3 TV: by Settings::aspect, and
 // on kAspectAuto when the output is 3:2 or wider and GameInfo::draws_widescreen
@@ -123,56 +136,14 @@ void FinishHandover();  // any thread but the window thread's: opens the game wi
 // held around ImGui: the window thread's messages and the renderer's frame
 std::recursive_mutex& UiLock();
 
-// what the game repo defines once
-struct Option {  // a setting in the settings file, flag or value
-    const char* key;
-    bool* flag;
-    uint32_t* value;
-};
-struct GameInfo {
-    const wchar_t* title;        // window and splash
-    const wchar_t* short_title;  // message boxes
-    const wchar_t* name;         // window classes, crash dumps, handover event
-    const char* log;             // log prefix
-    const char* settings;        // settings file beside the exe
-    const wchar_t* splash;       // .bmp or .png beside the exe
-    const wchar_t* missing;      // message when neither the game files nor a disc image are found
-    std::vector<std::pair<const char*, const char*>> images;  // xbe file name, executable name
-    std::vector<Option> options;
-    // the settings file's toml::table, for what options cannot hold
-    void (*load)(const void* table);
-    void (*save)(void* table);
-    void (*init)();                // after the settings load, before the window and boot
-    void (*loaded)();              // image in memory, before its entry runs
-    void (*window)(void* hwnd);    // the game window is up, before boot
-    // window thread, each message after ImGui's; true returns result instead of the host's handling
-    bool (*message)(void* hwnd, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t* result);
-    void (*ui)(double fps);        // each frame inside the ImGui frame, UiLock held
-    void (*pad)(int port, input::Pad& pad);  // a polled pad before the game gets it
-    void (*rumble)(int port, uint16_t& left, uint16_t& right);
-    // xbe file name, SHA-1: other releases the executable runs, each from its own [xbe] named config
-    std::vector<std::pair<const char*, const char*>> releases;
-    // the game draws a 16:9 picture when the console reports a widescreen TV; false for a 4:3 only game, which
-    // kAspectAuto shows 4:3 between bars instead of stretched
-    bool draws_widescreen = true;
-    // a 4:3 only game whose port widens its 3D itself on a wider display (Hor+, its own hooks, by WidenFactor): the
-    // frame is shown in the display's shape and the renderer keeps the title's screen space draws (its HUD, menus
-    // and text, made for 640 x 480) 4:3 in the middle, but for passes over the whole screen (fades, screen effects)
-    bool widens_3d = false;
-    // a game whose logic takes a step a frame (it speeds up with the frame rate): its frames are paced at this rate
-    // whatever the fps cap, and with Settings::frame_interpolation the renderer draws frames between them up to the
-    // cap (gpu/render_thread.cpp); 0 paces by the fps cap
-    uint32_t logic_rate = 0;
-    float (*frame_aspect)();  // any thread: a wider shape the title draws for, null for the console's
-    bool (*frame_colour)(float m[9]);  // render thread: a 3x3 matrix on the shown frame's linear colour, false for none
-};
-extern const GameInfo kGame;
-
-// sleeps out the rest of the frame: for GameInfo::logic_rate, else the fps cap
-void Pace();
+// sleeps out the rest of the frame: for GameInfo::logic_rate, else the fps cap; the rate the title asks Direct3D for, 0
+// when not known
+void Pace(uint32_t title_rate = 0);
+uint32_t TitleRate();  // that rate, 0 without GameInfo::title_frame_rate
 // the game window's monitor's refresh rate, 0 when unreadable; any thread
 uint32_t RefreshRate();
 // the frames a second to show: the fps cap, the monitor's refresh rate for kFpsCapRefresh or no cap
 uint32_t OutputRate();
+void WaitForFocus();  // the title's thread, before a present: pause_on_focus_loss
 
 }  // namespace app

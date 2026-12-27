@@ -42,6 +42,7 @@ struct Target : TargetBase {
     bool ms_valid = false;    // the target's picture is in ms: draws go there
     bool ms_newer = false;    // ms drawn since res was last resolved from it
     uint64_t written = 0;  // the renderer's write count when last drawn or cleared
+    uint32_t samples = 1;  // above 1 on the screen sized targets under MSAA
     float wscale = 0;      // a depth target's zparams.x from the last w buffer draw that wrote it, 0 when none has
 };
 

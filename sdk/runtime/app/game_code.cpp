@@ -21,6 +21,7 @@
 #include <toml++/toml.hpp>
 
 #include "app/app.h"
+#include "app/panel.h"
 #include "core/input.h"
 #include "core/log.h"
 #include "hook_exports.h"
@@ -55,12 +56,36 @@ constexpr wchar_t kLinkFlags[] = L"/dll /noentry /nodefaultlib /machine:x64 /opt
 constexpr uint64_t kJobMemory = 512ull << 20;  // a compiler's peak on the biggest file is about half of this
 constexpr uint64_t kDiskNeeded = 1ull << 30;    // both images' sources, objects and DLLs, with room to spare
 
-// the window's colours
-constexpr COLORREF kBackground = RGB(10, 11, 10);
-constexpr COLORREF kText = RGB(227, 232, 219);
-constexpr COLORREF kDim = RGB(145, 153, 138);
-constexpr COLORREF kBarEmpty = RGB(28, 33, 26);
-constexpr COLORREF kBarFull = RGB(145, 158, 130);
+// the window's colours, from the settings panel's
+struct WindowColors {
+    COLORREF background;
+    COLORREF text;
+    COLORREF dim;
+    COLORREF bar_empty;
+    COLORREF bar_full;
+};
+WindowColors g_colors;
+
+COLORREF ToColorRef(const ImVec4& c) {
+    return RGB(BYTE(c.x * 255.0f + 0.5f), BYTE(c.y * 255.0f + 0.5f), BYTE(c.z * 255.0f + 0.5f));
+}
+
+COLORREF Mix(COLORREF from, COLORREF to, float t) {
+    auto channel = [t](int a, int b) { return BYTE(a + (b - a) * t + 0.5f); };
+    return RGB(channel(GetRValue(from), GetRValue(to)), channel(GetGValue(from), GetGValue(to)),
+               channel(GetBValue(from), GetBValue(to)));
+}
+
+WindowColors PanelColors() {
+    const panel::Colors& colors = panel::GetColors();
+    WindowColors c;
+    c.background = ToColorRef(colors.background);
+    c.text = ToColorRef(colors.text);
+    c.dim = Mix(c.text, c.background, 0.35f);
+    c.bar_empty = ToColorRef(colors.button);
+    c.bar_full = ToColorRef(colors.heading);
+    return c;
+}
 
 enum class Stage { Translating, Compiling, Linking, Ready };
 
@@ -435,34 +460,34 @@ std::wstring Blocker(const std::vector<Target>& targets) {
     for (const wchar_t* tool : {L"clang.exe", L"lld-link.exe", L"xbe_recomp.exe"}) {
         std::error_code ec;
         if (!fs::exists(CompilerDir() / tool, ec))
-            return L"The compiler folder is missing files. Extract the whole release again, then start the game.";
+            return L"Some files are missing. Please extract the whole zip again.";
     }
     for (const Target& target : targets) {
         if (target.image->config.empty())
-            return L"The compiler folder is missing files. Extract the whole release again, then start the game.";
+            return L"Some files are missing. Please extract the whole zip again.";
         std::error_code ec;
         fs::create_directories(WorkDir(*target.image), ec);
         if (ec)
-            return L"The game's folder cannot be written to. Move it somewhere you can write to, such as Documents.";
+            return L"Can't write to the game's folder. Try moving the game somewhere else, such as Documents.";
     }
     ULARGE_INTEGER free{};
     if (GetDiskFreeSpaceExW(CompilerDir().c_str(), &free, nullptr, nullptr) && free.QuadPart < kDiskNeeded)
-        return L"Preparing the game needs 1 GB of free space on the drive it is on.";
+        return L"Not enough disk space. Setup needs 1 GB.";
     return {};
 }
 
 std::wstring StageText() {
     switch (g_progress.stage.load()) {
         case Stage::Translating:
-            return L"Translating the game's code";
+            return L"Preparing game code";
         case Stage::Compiling:
-            return L"Compiling the game's code, file " +
+            return L"Compiling file " +
                    std::to_wstring(std::min(g_progress.files_done + 1, g_progress.files_total.load())) + L" of " +
                    std::to_wstring(g_progress.files_total);
         case Stage::Linking:
-            return L"Linking the game's code";
+            return L"Finishing up";
         default:
-            return L"Start the game now?";
+            return L"Start now?";
     }
 }
 
@@ -470,7 +495,7 @@ std::wstring StageText() {
 std::wstring TimeLeftText() {
     if (g_progress.stage != Stage::Compiling) return {};
     uint64_t done = g_progress.bytes_done;
-    if (g_progress.files_done < g_progress.first_wave || !done) return L"Working out the time left";
+    if (g_progress.files_done < g_progress.first_wave || !done) return L"Estimating time";
     double elapsed = double(NowMs() - g_progress.compile_start);
     double left = elapsed * double(g_progress.bytes_total - done) / double(done);
     int minutes = int(left / 60000.0 + 0.5);
@@ -524,41 +549,58 @@ Layout Arrange(const RECT& client, int unit) {
     return l;
 }
 
-// the ready page's buttons, with the controller button that presses each
+// how lit each ready page control is, 0 to 1, fading with the cursor over it
+struct Glow {
+    float start = 0;
+    float exit = 0;
+    float toggle = 0;
+};
+Glow g_glow;
+bool g_controller = false;  // one is connected, so the labels name its buttons
+constexpr float kFadeMs = 120.0f;
+
+std::wstring Label(const std::wstring& text, const wchar_t* button) {
+    return g_controller ? text + L" (" + button + L")" : text;
+}
+
+void PaintButton(HDC dc, const RECT& box, const std::wstring& text, float glow) {
+    FillBox(dc, box, Mix(g_colors.bar_empty, g_colors.bar_full, glow));
+    DrawLine(dc, box, text, Mix(g_colors.text, g_colors.background, glow), DT_CENTER);
+}
+
 void PaintChoices(HDC dc, const Layout& l, int unit) {
-    FillBox(dc, l.start, kBarFull);
-    DrawLine(dc, l.start, L"Start (A)", kBackground, DT_CENTER);
-    FillBox(dc, l.exit, kBarEmpty);
-    DrawLine(dc, l.exit, L"Exit (B)", kText, DT_CENTER);
+    PaintButton(dc, l.start, Label(L"Start", L"A"), g_glow.start);
+    PaintButton(dc, l.exit, Label(L"Exit", L"B"), g_glow.exit);
     int middle = (l.delete_toggle.top + l.delete_toggle.bottom) / 2;
     RECT box{l.delete_toggle.left, middle - unit / 2, l.delete_toggle.left + unit, middle + unit / 2};
-    FillBox(dc, box, kBarEmpty);
-    if (g_delete_compiler) InflateRect(&box, -unit / 4, -unit / 4);
-    if (g_delete_compiler) FillBox(dc, box, kBarFull);
+    FillBox(dc, box, Mix(g_colors.bar_empty, g_colors.bar_full, g_glow.toggle));
+    InflateRect(&box, -unit / 4, -unit / 4);
+    if (g_delete_compiler) FillBox(dc, box, Mix(g_colors.bar_full, g_colors.background, g_glow.toggle));
     RECT label = l.delete_toggle;
     label.left += unit * 3 / 2;
     std::wstring megabytes = std::to_wstring(g_compiler_bytes >> 20);
-    DrawLine(dc, label, L"Delete the compiler files, " + megabytes + L" MB (X)", kText, DT_LEFT);
+    std::wstring text = Label(L"Delete setup files (saves " + megabytes + L" MB)", L"X");
+    DrawLine(dc, label, text, g_colors.text, DT_LEFT);
 }
 
 void Paint(HDC dc, const RECT& client, int unit) {
     Layout l = Arrange(client, unit);
     bool ready = g_progress.stage == Stage::Ready;
-    FillBox(dc, client, kBackground);
+    FillBox(dc, client, g_colors.background);
     SetBkMode(dc, TRANSPARENT);
-    const wchar_t* heading = ready ? L"The game is ready." : L"Preparing the game for this PC. This only happens once.";
-    DrawLine(dc, l.heading, heading, kText, DT_LEFT);
-    DrawLine(dc, l.stage, StageText(), kDim, DT_LEFT);
-    FillBox(dc, l.bar, kBarEmpty);
+    const wchar_t* heading = ready ? L"The game is ready." : L"Setting up the game (first time only)";
+    DrawLine(dc, l.heading, heading, g_colors.text, DT_LEFT);
+    DrawLine(dc, l.stage, StageText(), g_colors.dim, DT_LEFT);
+    FillBox(dc, l.bar, g_colors.bar_empty);
     RECT filled = l.bar;
     filled.right = l.bar.left + LONG(float(l.bar.right - l.bar.left) * Fraction());
-    FillBox(dc, filled, kBarFull);
+    FillBox(dc, filled, g_colors.bar_full);
     if (ready) {
         PaintChoices(dc, l, unit);
         return;
     }
-    DrawLine(dc, l.bottom, std::to_wstring(int(Fraction() * 100.0f)) + L"%", kDim, DT_LEFT);
-    DrawLine(dc, l.bottom, TimeLeftText(), kDim, DT_RIGHT);
+    DrawLine(dc, l.bottom, std::to_wstring(int(Fraction() * 100.0f)) + L"%", g_colors.dim, DT_LEFT);
+    DrawLine(dc, l.bottom, TimeLeftText(), g_colors.dim, DT_RIGHT);
 }
 
 int Unit(HWND hwnd) { return MulDiv(10, GetDpiForWindow(hwnd), 96); }
@@ -580,6 +622,26 @@ void PaintWindow(HWND hwnd) {
     DeleteObject(bitmap);
     DeleteDC(memory);
     EndPaint(hwnd, &ps);
+}
+
+// what a game's own look for the window (GameInfo::windows) is given to show
+ProgressView View() {
+    ProgressView v;
+    v.stage = int(g_progress.stage.load());
+    v.ready = g_progress.stage == Stage::Ready;
+    v.heading = v.ready ? L"The game is ready." : L"Setting up the game (first time only)";
+    v.status = StageText();
+    v.fraction = Fraction();
+    v.left = std::to_wstring(int(v.fraction * 100.0f)) + L"%";
+    v.right = TimeLeftText();
+    v.tick_text = Label(L"Delete setup files (saves " + std::to_wstring(g_compiler_bytes >> 20) + L" MB)", L"X");
+    v.ticked = g_delete_compiler;
+    return v;
+}
+
+int Message(HWND owner, const wchar_t* text, UINT flags) {
+    if (kGame.windows) return kGame.windows->message(owner, text, flags);
+    return MessageBoxW(owner, text, kGame.title, flags);
 }
 
 // what the compiler folder holds, shown beside the delete box
@@ -608,6 +670,15 @@ void CloseWindowWith(HWND hwnd, bool start) {
 
 // once ready: Start or Enter starts the game, Exit, Escape or the close button leaves, Space ticks the delete box
 void OnClick(HWND hwnd, LPARAM lp) {
+    if (kGame.windows) {
+        WindowHit hit = kGame.windows->hit(hwnd, short(LOWORD(lp)), short(HIWORD(lp)), View());
+        if (hit == WindowHit::Close) PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        else if (hit == WindowHit::Minimise) ShowWindow(hwnd, SW_MINIMIZE);
+        else if (hit == WindowHit::Tick) g_delete_compiler = !g_delete_compiler;
+        else if (hit == WindowHit::Start) CloseWindowWith(hwnd, true);
+        else if (hit == WindowHit::Exit) CloseWindowWith(hwnd, false);
+        return;
+    }
     if (g_progress.stage != Stage::Ready) return;
     RECT client;
     GetClientRect(hwnd, &client);
@@ -630,6 +701,29 @@ void PollController(HWND hwnd) {
     else if (pressed & XINPUT_GAMEPAD_B) CloseWindowWith(hwnd, false);
 }
 
+float Approach(float glow, bool lit, float step) {
+    return lit ? std::min(glow + step, 1.0f) : std::max(glow - step, 0.0f);
+}
+
+// the cursor is read, not tracked, so leaving the window or another window over it unlights too
+void UpdateReadyPage(HWND hwnd) {
+    static int64_t last = NowMs();
+    int64_t now = NowMs();
+    float step = float(now - last) / kFadeMs;
+    last = now;
+    g_controller = input::AnyController();
+    POINT at;
+    GetCursorPos(&at);
+    bool over = WindowFromPoint(at) == hwnd;
+    ScreenToClient(hwnd, &at);
+    RECT client;
+    GetClientRect(hwnd, &client);
+    Layout l = Arrange(client, Unit(hwnd));
+    g_glow.start = Approach(g_glow.start, over && PtInRect(&l.start, at), step);
+    g_glow.exit = Approach(g_glow.exit, over && PtInRect(&l.exit, at), step);
+    g_glow.toggle = Approach(g_glow.toggle, over && PtInRect(&l.delete_toggle, at), step);
+}
+
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     bool ready = g_progress.stage == Stage::Ready;
     switch (msg) {
@@ -639,9 +733,24 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_ERASEBKGND:
             return 1;
         case WM_TIMER:
-            InvalidateRect(hwnd, nullptr, FALSE);
+            if (kGame.windows) {
+                g_controller = input::AnyController();
+                kGame.windows->paint(hwnd, View());
+            } else {
+                if (ready) UpdateReadyPage(hwnd);
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
             PollController(hwnd);
             return 0;
+        case WM_NCHITTEST: {  // without a title bar the window is moved by its panel
+            if (!kGame.windows) break;
+            POINT at{short(LOWORD(lp)), short(HIWORD(lp))};
+            ScreenToClient(hwnd, &at);
+            return kGame.windows->hit(hwnd, at.x, at.y, View()) == WindowHit::Drag ? HTCAPTION : HTCLIENT;
+        }
+        case WM_NCDESTROY:
+            if (kGame.windows) kGame.windows->close(hwnd);
+            break;
         case WM_LBUTTONUP:
             OnClick(hwnd, lp);
             return 0;
@@ -655,8 +764,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 CloseWindowWith(hwnd, false);
                 return 0;
             }
-            const wchar_t* question = L"Stop preparing the game? What is done so far is kept, and the next start carries on.";
-            if (MessageBoxW(hwnd, question, kGame.title, MB_YESNO | MB_ICONQUESTION) == IDYES) g_progress.cancel = true;
+            const wchar_t* question = L"Stop setting up? You can continue next time you start the game.";
+            if (Message(hwnd, question, MB_YESNO | MB_ICONQUESTION) == IDYES) g_progress.cancel = true;
             return 0;
         }
         case kBuildDone:
@@ -673,6 +782,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 // centred on the primary monitor, sized for its DPI, in the message font
 HWND OpenWindow() {
+    g_colors = PanelColors();
     HINSTANCE inst = GetModuleHandleW(nullptr);
     WNDCLASSEXW wc{sizeof(wc)};
     wc.lpfnWndProc = WndProc;
@@ -683,6 +793,17 @@ HWND OpenWindow() {
     wc.lpszClassName = class_name.c_str();
     RegisterClassExW(&wc);
     UINT dpi = GetDpiForSystem();
+    if (kGame.windows) {  // free standing, with a taskbar button that puts it away and brings it back
+        int w = 0, h = 0;
+        kGame.windows->size(dpi, w, h);
+        HWND hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_APPWINDOW, wc.lpszClassName, kGame.title,
+                                    WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX, (GetSystemMetrics(SM_CXSCREEN) - w) / 2,
+                                    (GetSystemMetrics(SM_CYSCREEN) - h) / 2, w, h, nullptr, nullptr, inst, nullptr);
+        kGame.windows->paint(hwnd, View());
+        SetTimer(hwnd, 1, 66, nullptr);  // the controller is read with each
+        ShowWindow(hwnd, SW_SHOW);
+        return hwnd;
+    }
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     RECT r{0, 0, MulDiv(520, dpi, 96), MulDiv(130, dpi, 96)};
     AdjustWindowRectExForDpi(&r, style, FALSE, 0, dpi);
@@ -694,7 +815,7 @@ HWND OpenWindow() {
     NONCLIENTMETRICSW metrics{sizeof(metrics)};
     SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0, dpi);
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, LONG_PTR(CreateFontIndirectW(&metrics.lfMessageFont)));
-    SetTimer(hwnd, 1, 50, nullptr);  // the controller is read with each repaint
+    SetTimer(hwnd, 1, 16, nullptr);  // the controller and cursor are read with each repaint
     ShowWindow(hwnd, SW_SHOW);
     return hwnd;
 }
@@ -717,16 +838,16 @@ std::wstring CompileLogTail() {
 }
 
 void ShowFailure() {
-    std::wstring text = L"Preparing the game failed. " + g_failure;
+    std::wstring text = L"Setup failed. " + g_failure;
     if (std::wstring tail = CompileLogTail(); !tail.empty()) text += L"\n\nThe last lines of the log:\n\n" + tail;
-    text += L"\n\nThe full details are in logs\\compile.log.";
+    text += L"\n\nFull details are in logs\\compile.log.";
     MessageBoxW(nullptr, text.c_str(), kGame.title, MB_ICONERROR);
 }
 
 // the build on its own thread, the window on this one; false when it failed, the player stopped it, or chose Exit
 bool BuildWithWindow(std::vector<Target>& targets) {
     if (std::wstring blocker = Blocker(targets); !blocker.empty()) {
-        MessageBoxW(nullptr, blocker.c_str(), kGame.title, MB_ICONERROR);
+        Message(nullptr, blocker.c_str(), MB_ICONERROR);
         return false;
     }
     SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);  // no sleep while it works
@@ -765,7 +886,7 @@ bool PrepareGameCode(const GameFiles& game) {
     if (!built) return false;
     for (const Image& image : images)
         if (image.xbe == IMAGE_XBE && dispatch::Load(CodeDll(image))) return true;
-    MessageBoxW(nullptr, L"The game's code could not be loaded, see the log in the logs folder.", kGame.title,
+    MessageBoxW(nullptr, L"The game couldn't start. See the logs folder for details.", kGame.title,
                 MB_ICONERROR);
     return false;
 }

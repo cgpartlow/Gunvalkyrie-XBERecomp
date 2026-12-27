@@ -8,13 +8,16 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cstdio>
 
 #include "app/app.h"
+#include "common/tool_window.h"
 #include "common/pc_controls.h"
 #include "common/quick_menu.h"
+#include "common/ui_art.h"
 #include "common/ui_font.h"
+#include "common/ui_skin.h"
 #include "common/ui_upscale.h"
+#include "common/update.h"
 #include "gpu/shader_warm.h"
 #include "imgui.h"
 
@@ -25,6 +28,10 @@ extern bool g_hud_edges;          // quick_settings.cpp: DISPLAY > HUD
 extern bool g_modern_controls;    // quick_settings.cpp: CONTROLS > MODERN CONTROLS
 extern uint32_t g_look_sensitivity;  // quick_settings.cpp: CONTROLS > LOOK SENSITIVITY
 extern bool g_left_strafe;        // quick_settings.cpp: CONTROLS > LEFT STICK
+extern bool g_keys_strafe;        // quick_settings.cpp: CONTROLS > A AND D
+extern bool g_adx_lock;           // adx_lock.cpp
+extern bool g_late_stop_faded_only;  // sound_fades.cpp
+extern bool g_smooth_ripples;     // water.cpp, quick_settings.cpp: DEBUG > WATER RIPPLES
 extern bool g_skip_logos;         // logos.cpp, quick_settings.cpp: DISPLAY > SKIP LOGOS
 extern uint32_t g_mouse_sensitivity;  // controls.cpp, quick_settings.cpp: CONTROLS > MOUSE SENSITIVITY
 extern bool g_invert_mouse_y;         // controls.cpp, quick_settings.cpp: CONTROLS > INVERT MOUSE Y
@@ -66,20 +73,16 @@ void UpdateCursor() {
 
 // While shaders the cache lacks compile in the background (gpu/shader_warm.h, from shaders.list and shader_lists\),
 // from boot until the first stage starts (its HUD draws) and on the title and its menu at any time after:
-// "COMPILING SHADERS 42%" top left, in the FPS counter's font and colour, under it when it is on. The batch's count
+// "COMPILING SHADERS 42%" top left, as the FPS counter is written, under it when it is on. The batch's count
 // includes the listed shaders already in the cache, which go by fast
 void DrawShaderNotice() {
     static bool played = false;  // a stage's HUD has drawn since the game started
     if (!played && FramesSinceHud() <= 3) played = true;
     uint32_t done = 0, total = 0;
     if ((played && !TitleUp()) || !gpu::warm::Progress(done, total) || !total) return;
-    char text[48];
-    std::snprintf(text, sizeof text, "COMPILING SHADERS %u%%", std::min(99u, done * 100 / total));
-    ImDrawList* dl = ImGui::GetForegroundDrawList();
-    float s = std::max(16.0f, ImGui::GetIO().DisplaySize.y / 45.0f);
-    ImVec2 at(s * 0.6f, s * (g_fps_counter ? 1.7f : 0.5f));
-    dl->AddText(nullptr, s, ImVec2(at.x + 2, at.y + 2), IM_COL32(0, 0, 0, 200), text);
-    dl->AddText(nullptr, s, at, IM_COL32(255, 255, 96, 255), text);
+    float s = std::max(17.0f, ImGui::GetIO().DisplaySize.y / 40.0f);
+    skin::TextHud(ImGui::GetForegroundDrawList(), s, s * 0.7f, s * (g_fps_counter ? 2.2f : 0.95f),
+                  "COMPILING SHADERS " + std::to_string(std::min(99u, done * 100 / total)) + "%");
 }
 
 // each frame inside ImGui's: the FPS counter and the shader notice, then the quick menu over them, then the mouse
@@ -107,16 +110,26 @@ bool Message(void* window, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t* re
     return true;
 }
 
-// the game window is up: the quick menu's font before the renderer builds the font atlas, and the mouse's raw input
+// the game window is up: the quick menu's font and pictures before the renderer takes the atlas, and the mouse's raw input
 void Window(void* hwnd) {
-    LoadUiFont();
+    // for the whole of the monitor it is on: quick_menu.cpp's u there
+    MONITORINFO monitor{sizeof monitor};
+    int w = GetSystemMetrics(SM_CXSCREEN), h = GetSystemMetrics(SM_CYSCREEN);
+    if (GetMonitorInfoW(MonitorFromWindow(static_cast<HWND>(hwnd), MONITOR_DEFAULTTOPRIMARY), &monitor))
+        w = monitor.rcMonitor.right - monitor.rcMonitor.left, h = monitor.rcMonitor.bottom - monitor.rcMonitor.top;
+    float u = std::min(float(h), float(w) / 1.5f) / 100;
+    LoadUiFont(u, u * kQuestionSize);
     ControlsWindow(hwnd);
 }
 
 // started with --upscale-ui (quick menu GRAPHICS > BUILD UPSCALED UI): this run is the UI upscaler, which starts the
-// game again when it is done and never returns
+// game again when it is done and never returns. Else the port's own updates (update.h), before the game's files; then,
+// once, the words of an upscaled UI that was built without them
 void Init() {
     if (UpscaleUiAsked()) RunUiUpscale();
+    art::Read();
+    UpdateAtStart();
+    if (WordsWanted()) RunUiUpscale(true);
 }
 }  // namespace gv
 
@@ -128,23 +141,27 @@ const app::GameInfo app::kGame = {
     .log = "gunvalkyrie",                    // log file prefix
     .settings = "settings.toml",             // settings file beside the exe
     .splash = L"splash",                     // optional splash.png or splash.bmp beside the exe
-    .missing = L"Put the game in the assets folder: its disc image (.iso), or default.xbe with its data and Media "
-               L"folders beside it.",
+    .missing = L"Put your disc image (.iso) or game files in the assets folder, or choose Browse to find them.",
     .images = {{"default.xbe", "Gunvalkyrie"}},  // each recompiled xbe and its exe, for title launches
     .options = {{"fps_counter", &gv::g_fps_counter, nullptr},
                 {"invert_right_stick_y", &gv::g_invert_right_y, nullptr},
                 {"hud_wide", &gv::g_hud_edges, nullptr},
                 {"modern_controls", &gv::g_modern_controls, nullptr},
                 {"left_stick_strafe", &gv::g_left_strafe, nullptr},
+                {"keyboard_strafe", &gv::g_keys_strafe, nullptr},
                 {"ui_typeface", &gv::g_ui_typeface, nullptr},
                 {"skip_logos", &gv::g_skip_logos, nullptr},
+                {"adx_lock", &gv::g_adx_lock, nullptr},
+                {"late_stop_faded_only", &gv::g_late_stop_faded_only, nullptr},
+                {"smooth_ripples", &gv::g_smooth_ripples, nullptr},
                 {"invert_mouse_y", &gv::g_invert_mouse_y, nullptr},
                 {"hide_cursor", nullptr, &gv::g_hide_cursor},
+                {"check_updates", nullptr, &gv::g_check_updates},
                 {"look_sensitivity", nullptr, &gv::g_look_sensitivity},
                 {"mouse_sensitivity", nullptr, &gv::g_mouse_sensitivity}},  // game settings kept in the settings file
     .load = gv::LoadControls,                // keyboard_mouse, [keys] and [buttons] (pc_controls.h)
     .save = gv::SaveControls,                // written back
-    .init = gv::Init,                        // after the settings load: --upscale-ui runs the UI upscaler instead
+    .init = gv::Init,                        // after the settings load: --upscale-ui runs the UI upscaler instead; updates
     .loaded = nullptr,                       // image in memory, before its entry point runs
     .window = gv::Window,                    // the game window is up: the quick menu's font, the raw mouse
     .message = gv::Message,                  // window messages after ImGui's: the raw mouse, the wheel, the cursor
@@ -155,4 +172,6 @@ const app::GameInfo app::kGame = {
     .draws_widescreen = false,               // the game only draws 4:3
     .widens_3d = true,                       // its 3D widened on a wider display, the HUD 4:3 in the middle (game/widescreen.cpp)
     .logic_rate = 60,                        // a step a frame: paced at 60, frames between drawn by the renderer
+    .release = L"North American (NTSC-U)",
+    .windows = &gv::kToolWindows,            // the first start's window and its questions in the quick menu's look
 };
