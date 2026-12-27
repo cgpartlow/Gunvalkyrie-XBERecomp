@@ -17,7 +17,5 @@ but for the maker's plates: those are drawn over them in Eden Mills (the `fonts`
 interlaced), at the same size and with everything in the same place: the port knows where the tubes, screens and gauges are.
 Without this folder the menu still works, drawn plain.
 
-**Making them again.** `python blender/make.py` renders them all, in about half an hour on two processor cores
-(`pip install bpy opencv-python-headless numpy`, with Python 3.13; Blender comes as the `bpy` module).
-`python blender/make.py 8 8` is a quick, rough look. The metals are in `blender/parts.py`, the machines in
-`blender/scenes.py`, the painted glass, boards and dials in `blender/paint.py`, and the last touches in `blender/finish.py`.
+**The scripts.** The metals are in `blender/parts.py`, the machines in `blender/scenes.py`, the painted glass, boards and
+dials in `blender/paint.py`, and the last touches in `blender/finish.py`.
