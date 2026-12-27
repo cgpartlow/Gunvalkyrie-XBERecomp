@@ -58,6 +58,8 @@ void KeyboardMousePad(input::Pad& pad);
 void RemapPad(input::Pad& pad);
 // the controller's buttons held, by source (bit n is source n), before rebinding
 uint32_t PadSources(const input::Pad& pad);
+// GameInfo::pad: a controller's button or stick is held. The mouse does not take over until it is let go
+void PadPlays();
 
 // GameInfo::window and message: the mouse's raw movement, and its wheel
 void ControlsWindow(void* hwnd);
@@ -65,6 +67,22 @@ bool ControlsMessage(void* hwnd, uint32_t msg, uintptr_t wp, intptr_t lp, intptr
 // each frame in the ImGui frame: the cursor held in the window and hidden while the mouse looks
 void UpdateMouseCapture(bool menu_open);
 bool MouseCaptured();  // the cursor is held and hidden: the mouse looks
+
+// the mouse in the game's own menus (src/game/menu_mouse.cpp), from the game's thread. The cursor in the game's
+// 640 x 480 screen, which is the middle of a wider frame (x below 0 or past 640 at its sides); not over with another
+// window in front, the quick menu open or the mouse looking
+struct MenuPointer {
+    bool over = false;
+    float x = 0, y = 0;
+    bool held = false;  // the left button
+};
+MenuPointer ReadMenuPointer();
+bool TakeMenuClick();  // the left button went down over the window since the last call
+int TakeMenuWheel();   // the wheel's notches since the last call, up positive
+// a menu is up (each frame): the left button and the wheel are the menu's, not the keys they are bound to, and the
+// right button is B. A button pressed in a menu stays the menu's until it is let go, so the click that leaves the
+// pause menu does not fire
+void MenuShown();
 
 // for the quick menu. While the game's window is not the foreground one, no key is down.
 bool QuickMenuKeyPressed();  // the quick menu's key went down since the last call

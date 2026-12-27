@@ -32,6 +32,7 @@
 #include <toml++/toml.hpp>
 
 #include "app/app.h"
+#include "common/quick_menu.h"
 #include "core/log.h"
 
 namespace gv {
@@ -234,7 +235,14 @@ std::atomic<int> g_weapon{0};
 constexpr int kWeaponButton[3] = {2, 3, 1};
 
 // the mouse look's cursor capture
+std::atomic<bool> g_active{true};  // the window is the active one (WM_ACTIVATE)
 std::atomic<bool> g_capturing{false};
+
+// the game's menus (MenuShown): when one was last up, and clicks not yet taken, from the window's thread
+constexpr uint64_t kMenuMs = 100;
+std::atomic<uint64_t> g_menu_at{0};
+std::atomic<int> g_menu_clicks{0};
+bool InMenu() { return NowMs() - g_menu_at.load() < kMenuMs; }
 
 }  // namespace
 
@@ -410,14 +418,25 @@ void KeyboardMousePad(input::Pad& pad) {
     pad.connected = true;
     if (!Foreground()) return;
     Binding b[kActions];
-    int wheel;
+    int wheel = 0;
+    // the game's menus have the mouse's buttons and wheel (pc_controls.h MenuShown)
+    static bool menu_has[2] = {};  // left, right: pressed in a menu, until let go
+    bool menu = InMenu(), right = (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
+    bool left = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+    menu_has[0] = left && (menu || menu_has[0]);
+    menu_has[1] = right && (menu || menu_has[1]);
     {
         std::lock_guard<std::mutex> l(g_lock);
         std::copy(Table(), Table() + kActions, b);
-        wheel = WheelKey();
+        if (!menu) wheel = WheelKey();
     }
-    auto held = [&](int action) { return Down(b[action].key[0], wheel) || Down(b[action].key[1], wheel); };
+    auto down = [&](int key) {
+        if ((key == VK_LBUTTON && menu_has[0]) || (key == VK_RBUTTON && menu_has[1])) return false;
+        return Down(key, wheel);
+    };
+    auto held = [&](int action) { return down(b[action].key[0]) || down(b[action].key[1]); };
     bool any = false;
+    if (menu && right) pad.analog[1] = 0xFF, any = true;  // B, back
     // the report's buttons: D-pad up, down, left, right, START, BACK, the stick clicks
     constexpr int kButtons[8] = {kDpadUp, kDpadDown, kDpadLeft, kDpadRight, kStart, kBack, kDash, kQuickTurn};
     for (int i = 0; i < 8; i++)
@@ -453,6 +472,27 @@ void KeyboardMousePad(input::Pad& pad) {
 
 // ---- the window: raw mouse movement and the wheel ----
 
+namespace {
+std::atomic<int64_t> g_pad_at{INT64_MIN / 2};  // a controller's button or stick was last held (NowMs)
+
+// the mouse moved on purpose in play, not a desk that was knocked: kTakeOver counts one way within kWithinMs (a
+// jitter's counts cancel out), and no controller in use for kPadRestMs. The window's thread
+bool TakesOver(LONG dx, LONG dy) {
+    constexpr int64_t kWithinMs = 250, kPadRestMs = 250;
+    constexpr int64_t kTakeOver = 30;  // about a millimetre at 800 counts an inch
+    static int64_t since = INT64_MIN / 2, x = 0, y = 0;
+    int64_t now = int64_t(NowMs());
+    if (now - since > kWithinMs) since = now, x = y = 0;
+    x += dx;
+    y += dy;
+    if (now - g_pad_at.load() < kPadRestMs || x * x + y * y < kTakeOver * kTakeOver) return false;
+    since = INT64_MIN / 2;
+    return true;
+}
+}  // namespace
+
+void PadPlays() { g_pad_at = int64_t(NowMs()); }
+
 void ControlsWindow(void* hwnd) {
     RAWINPUTDEVICE rid{};
     rid.usUsagePage = 0x01;  // generic desktop
@@ -463,6 +503,11 @@ void ControlsWindow(void* hwnd) {
 }
 
 bool ControlsMessage(void*, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t*) {
+    // the cursor let go here, not only at the next frame: with PAUSE IN BACKGROUND there may be none
+    if (msg == WM_ACTIVATE) {
+        g_active = LOWORD(wp) != WA_INACTIVE;
+        if (!g_active && g_capturing.exchange(false)) ClipCursor(nullptr);
+    }
     if (msg == WM_INPUT && g_keyboard_mouse) {
         RAWINPUT ri;
         UINT size = sizeof(ri);
@@ -472,14 +517,22 @@ bool ControlsMessage(void*, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t*) 
             if ((dx || dy) && g_capturing) {
                 AddMouseLook(float(dx), float(dy));
                 g_mouse_aim = true;
-            } else if ((dx || dy) && InPlay()) {
+            } else if ((dx || dy) && !g_mouse_aim && InPlay() && TakesOver(dx, dy)) {
                 g_mouse_aim = true;  // the mouse moved in play: it looks from now (the cursor is taken next frame)
             }
         }
         return false;  // DefWindowProc still has it
     }
+    if ((msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK) && g_keyboard_mouse && !g_capturing && !QuickMenuOpen())
+        g_menu_clicks++;  // for the game's menus: not taken
     if (msg == WM_MOUSEWHEEL && g_keyboard_mouse && Foreground()) {
-        int notches = GET_WHEEL_DELTA_WPARAM(wp) / WHEEL_DELTA;
+        // a free turning wheel or a touchpad sends parts of a notch: added up, afresh when it turns the other way
+        static int part = 0;
+        int delta = GET_WHEEL_DELTA_WPARAM(wp);
+        if ((delta < 0) != (part < 0)) part = 0;
+        part += delta;
+        int notches = part / WHEEL_DELTA;
+        part -= notches * WHEEL_DELTA;
         if (notches > 0) g_notches[0] += notches, g_capture_notches += uint32_t(notches);
         if (notches < 0) g_notches[1] += -notches, g_capture_notches += uint32_t(-notches) << 16;
         // the quick menu (ImGui) reads the wheel too: not taken
@@ -489,7 +542,7 @@ bool ControlsMessage(void*, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t*) 
 
 void UpdateMouseCapture(bool menu_open) {
     HWND hwnd = static_cast<HWND>(app::Window());
-    bool want = g_keyboard_mouse && g_mouse_aim && !menu_open && InPlay() && Foreground();
+    bool want = g_keyboard_mouse && g_mouse_aim && !menu_open && InPlay() && g_active && Foreground();
     if (want) {
         RECT r{};
         GetClientRect(hwnd, &r);
@@ -506,9 +559,41 @@ void UpdateMouseCapture(bool menu_open) {
         ClipCursor(nullptr);
     }
     g_capturing = want;
+    // the window went to the background meanwhile, on its own thread: what it let go is let go again
+    if (want && !g_active) {
+        g_capturing = false;
+        ClipCursor(nullptr);
+    }
 }
 
 bool MouseCaptured() { return g_capturing; }
+
+void MenuShown() {
+    // clicks and notches from before the menu are not for it
+    if (!InMenu()) g_menu_clicks = 0, g_notches[0] = g_notches[1] = 0;
+    g_menu_at = NowMs();
+}
+
+MenuPointer ReadMenuPointer() {
+    MenuPointer p;
+    HWND hwnd = static_cast<HWND>(app::Window());
+    if (!g_keyboard_mouse || g_capturing || QuickMenuOpen() || !Foreground()) return p;
+    POINT at{};
+    RECT client{};
+    if (!GetCursorPos(&at) || !ScreenToClient(hwnd, &at) || !GetClientRect(hwnd, &client) || !PtInRect(&client, at)) return p;
+    // the frame between its bars, as the renderer shows it (d3d12.cpp BlitFrame), then the 4:3 screen in its middle
+    float w = float(client.right), h = float(client.bottom), aspect = app::FrameAspect();
+    float fw = std::min(w, h * aspect), fh = fw / aspect;
+    p.x = 320.0f + (float(at.x) + 0.5f - w / 2) / fw * 640.0f * app::WidenFactor();
+    p.y = 240.0f + (float(at.y) + 0.5f - h / 2) / fh * 480.0f;
+    p.held = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+    p.over = true;
+    return p;
+}
+
+bool TakeMenuClick() { return g_menu_clicks.exchange(0) > 0; }
+
+int TakeMenuWheel() { return g_notches[0].exchange(0) - g_notches[1].exchange(0); }
 
 bool QuickMenuKeyPressed() {
     static bool was = false;

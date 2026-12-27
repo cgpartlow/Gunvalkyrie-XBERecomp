@@ -22,6 +22,7 @@ CDevice_BaseVertex        = 0x1C   # VERIFIED D3DDevice_SetIndices 0x19C469 stor
 CDevice_Time              = 0x30   # VERIFIED D3DDevice_SetTexture 0x19C2B3 stamps the old texture with it
 CDevice_PixelShader       = 0x370  # VERIFIED D3DDevice_SetPixelShader 0x1A0F24 stores the handle
 CDevice_VertexShader      = 0x380  # VERIFIED the device init 0x1A2AF2 stores the FVF shader object 0x1A9AE8, D3DDevice_SetVertexShader 0x1A0251 reads it
+CDevice_VertexShaderHandle = 0x384 # VERIFIED D3DDevice_SetVertexShader 0x1A02AE stores the handle (as upstream's JSRF 4134 layout)
 CDevice_IndexBuffer       = 0x38C  # VERIFIED D3DDevice_SetIndices 0x19C43A reads the old one, 0x19C462 stores the new one
 CDevice_ZScale            = 0x44C  # VERIFIED D3D_UpdateProjectionViewportTransform 0x19C956 scales the Z range by it
 CDevice_SuperSampleX      = 0x454  # VERIFIED 0x19C906 scales viewport Width by it
@@ -61,6 +62,9 @@ Stream_Stride             = 0x0    # VERIFIED D3DDevice_SetStreamSource 0x19FEE2
 Stream_Buffer             = 0x8    # VERIFIED D3DDevice_SetStreamSource 0x19FEE8 stores the vertex buffer
 PixelShader_Definition    = 0x8    # VERIFIED D3DDevice_SetPixelShader 0x1A0F8B reads the definition pointer; D3DDevice_CreatePixelShader 0x1A0EC1 stores it
 # DSOUND
+Voices_Shared             = 1      # the voice allocator 0x1A1D2D takes what the 2D pool lacks from the 3D pool
+Centre_Share              = 0      # the centre slot's level, written at 0x1A3935, is the distance alone
+Listener_SideLate         = 1      # the listener's commit works the right hand out at 0x1A1058, a sound's own setting does not
 EffectsImage_Skip0         = 0x804 # VERIFIED in the game's Media\dsstdfx.bin: 3512 dwords, the effects' code
 EffectsImage_Skip1         = 0x80C # VERIFIED in dsstdfx.bin: 3358 dwords, their state, which starts at 0x3EF8 = [0x808]
 EffectsImage_Desc          = 0x818 # VERIFIED in dsstdfx.bin: 20 effects at 0x818 + (Skip0 + Skip1) * 4, each segment inside the file
@@ -69,3 +73,6 @@ EffectsImage_Desc          = 0x818 # VERIFIED in dsstdfx.bin: 20 effects at 0x81
 XPP_Current               = 0x0    # VERIFIED XGetDevices 0x1AE248 returns it
 XPP_Changed               = 0x4    # VERIFIED XGetDevices 0x1AE24A clears it, XGetDeviceChanges 0x1AE268 tests it
 XPP_Previous              = 0x8    # VERIFIED XGetDevices 0x1AE250 copies Current into it
+# DirectSound's 3D pass
+Rolloff_Scaled            = 1      # VERIFIED the distance step 0x1921C7: x = d / min * rolloff (listener +0x38 times buffer +0x44), none while x is under 1
+Hrtf_NoElevation          = 1      # VERIFIED the angle step 0x1920F6 works out the azimuth and leaves the elevation at 0

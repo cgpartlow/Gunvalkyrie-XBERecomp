@@ -50,8 +50,9 @@
 // Walking ahead with modern controls, the character turns to where the view looks (FaceAhead): the held position
 // across comes back to the middle as the facing turns by as much, so the view stays where it is.
 //
-// The keyboard and mouse (common/pc_controls.h) play with modern controls' ways whatever CONTROLS says, the left
-// stick strafing, while they were used last (g_mouse_aim). The mouse looks like a PC shooter's:
+// The keyboard and mouse (common/pc_controls.h) play with modern controls' ways whatever CONTROLS says, while they
+// were used last (g_mouse_aim): the keys moving the left stick strafe, or with A AND D: TURN (g_keys_strafe off) play
+// it as the console does, A and D turning. The mouse looks like a PC shooter's:
 // - Across it turns the character at once (StrafeBefore turns the yaw and the view's yaw with it, TurnBy), by MOUSE
 //   SENSITIVITY times 0.005 degrees a count of its movement.
 // - Up and down it moves the held position up and down at once (ModernPad), INVERT MOUSE Y turning it over.
@@ -77,6 +78,7 @@ namespace gv {
 extern bool g_modern_controls;        // quick_settings.cpp: CONTROLS > MODERN CONTROLS
 extern uint32_t g_look_sensitivity;  // quick_settings.cpp: CONTROLS > LOOK SENSITIVITY, percent
 extern bool g_left_strafe;            // quick_settings.cpp: CONTROLS > LEFT STICK, STRAFE or TURN
+extern bool g_keys_strafe;            // quick_settings.cpp: CONTROLS > A AND D, STRAFE or TURN
 long GameFrame();                     // hud.cpp
 long FramesSinceHud();
 long FramesSinceMenu();
@@ -108,7 +110,7 @@ bool Attract();  // logos.cpp: the attract mode, whose demos play recorded keys
 // modern controls' ways, which the keyboard and mouse always play with; never in the attract mode's demos, which
 // play the console's controls from their recorded keys (with modern controls they went off their paths)
 bool Modern() { return (g_modern_controls || g_mouse_aim) && !Attract(); }
-bool LeftStrafe() { return g_left_strafe || g_mouse_aim; }
+bool LeftStrafe() { return g_mouse_aim ? g_keys_strafe : g_left_strafe; }
 // in play: a HUD part drew in the last 3 frames, and the in-game menu did not; not the attract mode's demos (the
 // mouse is not taken for them)
 bool InPlay() { return FramesSinceHud() <= 3 && FramesSinceMenu() > 3 && !Attract(); }
@@ -150,6 +152,8 @@ struct Rest {
 bool g_back[4];  // each pad's left stick is on the back step (hysteresis)
 Rest g_rest[4];
 bool g_click[4];     // each pad's left stick was clicked when last read
+long g_centred[4] = {-1, -1, -1, -1};  // the game frame each pad's left stick, let go, was first given centred, -1 not
+constexpr long kSettleFrames = 2;       // the left stick given to the game centred, let go, before the edge turns
 long g_snap = -1;    // the game frame the left stick was clicked in play, for StrafeBefore to turn the character
 constexpr long kRestFrames = 30;      // the most frames the walk is kept going with the stick at rest
 constexpr float kRestSpeed = 0.15f;   // and the speed down to which it is
@@ -210,7 +214,8 @@ void StrafePad(int port, input::Pad& pad, float turn) {
         // way the stick went next) and StrafeMove slowing it to a stop, for a stick swept or flicked through the
         // middle, until it is nearly stopped or kRestFrames have gone
         if (rest.since < 0) rest.since = frame;
-        if (g_strafe.port == port && frame - rest.since <= kRestFrames && g_strafe_speed > kRestSpeed) {
+        // not while the right stick turns at the edge: the walk would curve round with the view (Settle)
+        if (turn == 0 && g_strafe.port == port && frame - rest.since <= kRestFrames && g_strafe_speed > kRestSpeed) {
             pad.ly = Raw(ToGame(rest.push));
             g_strafe = {0, 0, 0, port, frame};
             return;
@@ -229,6 +234,21 @@ void StrafePad(int port, input::Pad& pad, float turn) {
     pad.ly = Raw(ToGame(back ? -push : push));
     rest.push = back ? -push : push;
     g_strafe = {ux, uy, push, port, frame};
+}
+
+// The left stick let go (rest) while the right stick turns at the edge, either way of the left stick: the turn waits
+// until the game has had the stick centred for kSettleFrames. The walk (0x5C8A0) ends only when the stick comes back to
+// the middle, and the turn on the stick across kept it from ever doing so: the walk carried on round in a circle (off
+// ledges) instead of the turn on the spot the console gives the stick across from rest (state 8 or 9). A strafe's walk
+// kept going (pad.ly set) is not let go yet
+void Settle(int port, input::Pad& pad, bool rest, long frame) {
+    long& centred = g_centred[port];
+    if (!rest || pad.ly != 0) {
+        centred = -1;
+        return;
+    }
+    if (centred < 0) centred = frame;
+    if (frame - centred < kSettleFrames) pad.lx = 0;
 }
 
 void ModernPad(int port, input::Pad& pad) {
@@ -267,6 +287,9 @@ void ModernPad(int port, input::Pad& pad) {
         return;
     }
 
+    // the left stick let go, before anything changes it: inside the strafe's dead zone, or the game's on both axes
+    float lx = Axis(pad.lx), ly = Axis(pad.ly);
+    bool rest = strafe ? std::sqrt(lx * lx + ly * ly) <= kMoveDeadZone : FromGame(lx) == 0 && FromGame(ly) == 0;
     float sx = Axis(pad.rx), sy = Axis(pad.ry);
     float length = std::sqrt(sx * sx + sy * sy);
     float turn = 0;
@@ -295,6 +318,7 @@ void ModernPad(int port, input::Pad& pad) {
     pad.ry = Raw(ToGame(h.y));
     if (strafe) StrafePad(port, pad, turn);
     else if (turn != 0) pad.lx = Raw(ToGame(std::clamp(FromGame(Axis(pad.lx)) + turn, -1.0f, 1.0f)));
+    Settle(port, pad, rest, frame);
 }
 
 }  // namespace gv

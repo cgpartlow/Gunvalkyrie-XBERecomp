@@ -14,7 +14,8 @@
 //   own copy. The list can be shared with a release: it holds none of the title's code.
 // - shader_lists\*.list: other PCs' shaders.list files, dropped here; at start their recipes the list lacks are added
 //   to it and compiled, so a list played up on one PC (a Steam Deck, say) serves them all.
-// - pipelines.list: the Direct3D 12 renderer's pipelines, made at start once the shaders are (see ListedPipelines).
+// - pipelines.list: the Direct3D 12 renderer's pipelines, made at start once the shaders are (see ListedPipelines);
+//   other PCs' in pipeline_lists\*.list.
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -46,6 +47,13 @@ bool Claim(uint64_t hash);
 bool TryClaim(uint64_t hash);
 void Release(uint64_t hash);
 
+// ShaderBuilds' compilers (gpu/shader_builds.h), any thread: from the cache, or compiled and put in it. Direct3D's
+// bytecode, and SPIR-V for Vulkan. Null with the errors when a shader doesn't compile
+Microsoft::WRL::ComPtr<ID3DBlob> CachedDxbc(const std::string& src, const std::string& entry,
+                                            const std::string& profile, std::string& errors);
+Microsoft::WRL::ComPtr<ID3DBlob> CachedSpirv(const std::string& src, const std::string& entry,
+                                             const std::string& profile, std::string& errors);
+
 // what the background compiles make: Direct3D's bytecode (D3DCompile, shader model 5) or SPIR-V for Vulkan (DXC,
 // shader model 6). The cache keeps them apart, a shader's name hashing its profile
 enum class Flavour { Dxbc, Spirv };
@@ -63,10 +71,12 @@ bool Idle();
 // driver when made, a stall again at a scene's first frame (long under Proton, whose translation compiles each one).
 // pipelines.list keeps the key of every pipeline the renderer made, its shaders named by recipe so the list outlives
 // a runtime generating them differently. The keys are opaque here and of the renderer's size (another size, another
-// version: a new list starts). Other PCs' pipelines.list files dropped in shader_lists\ (under any name ending .list
-// or .pipelines) are merged into it as the shader lists are. The renderer makes the listed ones in the background
+// version: a new list starts). Other PCs' pipelines.list files dropped in pipeline_lists\ (or shader_lists\; under any
+// name ending .list or .pipelines) are merged into it as the shader lists are. The renderer makes the listed ones in the background
 // once Idle.
-std::vector<std::vector<uint8_t>> ListedPipelines(uint32_t size);
+// grown_from: the key's size before fields were added at its end, 0 for none: a list of those is read (and written
+// again) with the new fields 0
+std::vector<std::vector<uint8_t>> ListedPipelines(uint32_t size, uint32_t grown_from = 0);
 void RecordPipeline(const void* key, uint32_t size);
 // a listed pipeline names its shaders by recipe (the Record calls' result), which outlives a runtime generating the
 // shader differently: CurrentShader gives the recipe's shader as this runtime makes it, once a background compile or

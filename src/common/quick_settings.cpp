@@ -19,10 +19,11 @@
 #include "app/app.h"
 #include "core/log.h"
 #include "audio/audio.h"
-#include "audio/capture.h"
 #include "common/pc_controls.h"
 #include "common/quick_menu.h"
+#include "common/ui_skin.h"
 #include "common/ui_upscale.h"
+#include "common/update.h"
 #include "gpu/backend.h"
 #include "imgui.h"
 
@@ -34,7 +35,8 @@ bool g_hud_edges = true;        // settings file: hud_wide (src/game/hud.cpp)
 bool g_modern_controls = false; // settings file: modern_controls (src/game/controls.cpp)
 uint32_t g_look_sensitivity = 100;  // settings file: look_sensitivity, percent (src/game/controls.cpp)
 bool g_ui_typeface = true;          // settings file: ui_typeface (ui_upscale.h)
-bool g_left_strafe = true;          // settings file: left_stick_strafe (src/game/controls.cpp)
+bool g_left_strafe = false;         // settings file: left_stick_strafe (src/game/controls.cpp)
+bool g_keys_strafe = true;          // settings file: keyboard_strafe (src/game/controls.cpp)
 uint32_t g_hide_cursor = 0;         // settings file: hide_cursor, 0 auto hide, 1 always hidden, 2 always shown (game_info.cpp)
 
 // src/game/levels.cpp: the stages, and the one the hub's next area is swapped for (0 off). Not saved: each run starts
@@ -46,7 +48,9 @@ struct Stage {
 extern const Stage kStages[];
 extern const int kStageCount;
 extern int g_debug_stage;
+extern bool g_god_mode;  // src/game/god_mode.cpp: not saved either
 
+extern bool g_smooth_ripples;  // src/game/water.cpp: settings file smooth_ripples
 extern bool g_skip_logos;  // src/game/logos.cpp: settings file skip_logos
 extern uint32_t g_mouse_sensitivity;    // src/game/controls.cpp: settings file mouse_sensitivity
 extern bool g_invert_mouse_y;           // src/game/controls.cpp: settings file invert_mouse_y
@@ -62,6 +66,39 @@ T Cycle(const std::vector<T>& list, const T& now, int dir) {
     auto it = std::find(list.begin(), list.end(), now);
     int n = int(list.size()), i = it == list.end() ? (dir > 0 ? -1 : 0) : int(it - list.begin());
     return list[size_t((i + dir + n) % n)];
+}
+
+// what a row shows that Windows or the disk has to be asked for, asked once a second: the rows are drawn every frame.
+// Changed: a row's step changed it, ask at once
+uint32_t g_changes = 0;
+void Changed() { g_changes++; }
+template <typename T>
+struct Lately {
+    T (*ask)();
+    T value{};
+    uint64_t at = 0;
+    uint32_t changes = 0;
+    const T& Get() {
+        uint64_t now = GetTickCount64();
+        if (!at || now - at >= 1000 || changes != g_changes) value = ask(), at = now, changes = g_changes;
+        return value;
+    }
+};
+const std::vector<app::Monitor>& MonitorsLately() {
+    static Lately<std::vector<app::Monitor>> l{app::Monitors};
+    return l.Get();
+}
+const app::Mode& DesktopLately() {
+    static Lately<app::Mode> l{app::Desktop};
+    return l.Get();
+}
+bool UiBuiltLately() {
+    static Lately<bool> l{UpscaledUiBuilt};
+    return l.Get();
+}
+bool TypefaceBuiltLately() {
+    static Lately<bool> l{MenuTypefaceBuilt};
+    return l.Get();
 }
 
 // ---- DISPLAY ----
@@ -114,12 +151,49 @@ void StepDisplay(int dir) {
     app::ApplyDisplay();
 }
 
-// the game window's monitor's modes, 640x480 and up, each size once, smallest first; {0, 0} is the desktop's
+// the monitor Fullscreen and Borderless show on (and Windowed opens on): Windows' number and desktop size, the primary
+// as empty (Settings::monitor, upstream's); a change goes back to the desktop resolution, the old one may not be there
+std::string MonitorName() {
+    for (const app::Monitor& m : MonitorsLately()) {
+        if (m.device == app::Get().monitor || (app::Get().monitor.empty() && m.primary)) {
+            std::string text = std::to_string(m.number) + ": " + std::to_string(m.desktop.width) + "x" +
+                               std::to_string(m.desktop.height);
+            return m.primary ? text + " (PRIMARY)" : text;
+        }
+    }
+    return "PRIMARY";
+}
+void StepMonitor(int dir) {
+    std::vector<app::Monitor> list = app::Monitors();
+    if (list.size() < 2) return;
+    size_t at = 0;
+    for (size_t i = 0; i < list.size(); i++) {
+        if (list[i].device == app::Get().monitor || (app::Get().monitor.empty() && list[i].primary)) at = i;
+    }
+    const app::Monitor& next = list[(at + list.size() + (dir < 0 ? list.size() - 1 : 1)) % list.size()];
+    app::Settings& s = app::Get();
+    s.monitor = next.primary ? "" : next.device;
+    s.width = 0;
+    s.height = 0;
+    app::ApplyDisplay();
+    Changed();
+}
+
+// a shader or pipeline not made yet is made while the game runs on, its draws left out until then
+// (Settings::async_shaders), or waited for
+std::string AsyncShaders() { return OnOff(app::Get().async_shaders); }
+void StepAsyncShaders(int) { app::Get().async_shaders = !app::Get().async_shaders; }
+
+// the game and its sound stop while the window is in the background or minimized (Settings::pause_on_focus_loss)
+std::string PauseOnFocusLoss() { return OnOff(app::Get().pause_on_focus_loss); }
+void StepPauseOnFocusLoss(int) { app::Get().pause_on_focus_loss = !app::Get().pause_on_focus_loss; }
+
+// the chosen monitor's modes (MONITOR), 640x480 and up, each size once, smallest first; {0, 0} is the desktop's
 std::vector<std::pair<uint32_t, uint32_t>> Resolutions() {
     std::vector<std::pair<uint32_t, uint32_t>> out{{0, 0}};
     MONITORINFOEXW mi{};
     mi.cbSize = sizeof(mi);
-    HMONITOR mon = MonitorFromWindow(static_cast<HWND>(app::Window()), MONITOR_DEFAULTTOPRIMARY);
+    HMONITOR mon = static_cast<HMONITOR>(app::FindMonitor(app::Get().monitor));
     if (!GetMonitorInfoW(mon, &mi)) return out;
     DEVMODEW dm{};
     dm.dmSize = sizeof(dm);
@@ -134,7 +208,7 @@ std::vector<std::pair<uint32_t, uint32_t>> Resolutions() {
 std::string Resolution() {
     const app::Settings& s = app::Get();
     if (!s.width || !s.height) {
-        app::Mode d = app::Desktop();
+        app::Mode d = DesktopLately();
         return "DESKTOP (" + std::to_string(d.width) + "x" + std::to_string(d.height) + ")";
     }
     return std::to_string(s.width) + "x" + std::to_string(s.height);
@@ -172,7 +246,7 @@ void StepHdrOutput(int) { app::Get().hdr_output = !app::Get().hdr_output; }
 
 // the renderer, swapped while the game runs (gpu/render_thread.cpp); Direct3D 11 is only a fallback for a PC
 // without Direct3D 12, so the menu steps between 12 and Vulkan. Vulkan is upstream's with this port's renderer
-// features brought to it, MSAA not yet: for testing
+// features brought to it (not yet the texel passes kept at the console's size): for testing
 std::string RendererName() {
     switch (app::Get().renderer) {
         case app::Renderer::D3D11: return "DIRECT3D 11";
@@ -214,6 +288,12 @@ void StepStageSelect(int dir) {
     if (at >= kStageCount) at = -1;
     g_debug_stage = at < 0 ? 0 : kStages[at].id;
 }
+// the ripples on Naglfar's Pit's water (src/game/water.cpp)
+std::string WaterRipples() { return g_smooth_ripples ? "SMOOTHED" : "AS THE GAME WRITES THEM"; }
+void StepWaterRipples(int) { g_smooth_ripples = !g_smooth_ripples; }
+// the Mobius state kept on in the stages (src/game/god_mode.cpp)
+std::string GodModeOn() { return OnOff(g_god_mode); }
+void StepGodMode(int) { g_god_mode = !g_god_mode; }
 std::string StageHow() { return g_debug_stage ? "HUB: NEXT STAGE, ANY AREA" : "PICK A STAGE ABOVE"; }
 void StepNothing(int) {}
 
@@ -230,6 +310,9 @@ void StepModernControls(int) { g_modern_controls = !g_modern_controls; }
 // with modern controls, the left stick moves across (strafe) or turns as on the console (src/game/controls.cpp)
 std::string LeftStick() { return g_left_strafe ? "STRAFE" : "TURN"; }
 void StepLeftStick(int) { g_left_strafe = !g_left_strafe; }
+// the keys that move (A and D by default) strafe as a PC shooter's, or turn the character as the left stick does
+std::string KeysMove() { return g_keys_strafe ? "STRAFE" : "TURN"; }
+void StepKeysMove(int) { g_keys_strafe = !g_keys_strafe; }
 
 // how fast modern controls move the view: 25% to 300% in steps of 25, not wrapping round
 std::string LookSensitivity() { return std::to_string(g_look_sensitivity) + "%"; }
@@ -237,6 +320,7 @@ void StepLookSensitivity(int dir) {
     int v = int(g_look_sensitivity) + (dir > 0 ? 25 : -25);
     g_look_sensitivity = uint32_t(std::clamp(v - v % 25, 25, 300));
 }
+float LookLevel() { return float(g_look_sensitivity) / 300; }
 
 // the keyboard and mouse as controller 1 (pc_controls.h)
 std::string KeyboardMouse() { return OnOff(g_keyboard_mouse); }
@@ -250,6 +334,7 @@ std::string MouseSensitivity() { return std::to_string(g_mouse_sensitivity); }
 void StepMouseSensitivity(int dir) {
     g_mouse_sensitivity = uint32_t(std::clamp(int(g_mouse_sensitivity) + (dir > 0 ? 1 : -1), 1, 40));
 }
+float MouseLevel() { return float(g_mouse_sensitivity) / 40; }
 
 // the mouse up looks up (OFF), or down
 std::string InvertMouseY() { return OnOff(g_invert_mouse_y); }
@@ -281,7 +366,7 @@ void StepAntiAliasing(int dir) { app::Get().anti_aliasing = Cycle<uint32_t>({0, 
 
 // the screen's 3D drawn with this many samples a pixel (D3D12Backend::EnsureMs)
 std::string Msaa() { return app::Get().msaa > 1 ? std::to_string(app::Get().msaa) + "x" : "OFF"; }
-void StepMsaa(int dir) { app::Get().msaa = Cycle<uint32_t>({1, 2, 4, 8}, app::Get().msaa, dir); }
+void StepMsaa(int dir) { app::Get().msaa = Cycle<uint32_t>({0, 2, 4, 8}, app::Get().msaa, dir); }
 
 std::string CustomTextures() { return OnOff(app::Get().custom_textures); }
 void StepCustomTextures(int) { app::Get().custom_textures = !app::Get().custom_textures; }
@@ -307,40 +392,20 @@ void StepAudioOutput(int dir) {
                                               app::Get().audio_output, dir);
     audio::SetOutputMode(app::Get().audio_output);
 }
-// 3D voices' fade with distance: the XDK library's curve with the game's rolloff factors, or min / distance as in 0.9.5
-std::string Distance() { return app::Get().console_distance ? "CONSOLE" : "SIMPLE"; }
-void StepDistance(int) { app::Get().console_distance = !app::Get().console_distance; }
-// mono 3D voices placed by the console's own HRTF filters (sdk/runtime/audio/hrtf.h), or by the delay between the ears
-// alone as in 0.9.5
-std::string Audio3d() { return app::Get().console_hrtf ? "CONSOLE HRTF" : "SIMPLE"; }
-void StepAudio3d(int) { app::Get().console_hrtf = !app::Get().console_hrtf; }
-// the reverb's settings from the game's own DirectSound library (sdk/runtime/xdk/dsound.cpp LibraryReverb), or worked
-// out by the port as in 0.9.5; taken at the next room change (a stage's start)
-std::string Reverb() { return app::Get().console_reverb ? "CONSOLE" : "SIMPLE"; }
-void StepReverb(int) { app::Get().console_reverb = !app::Get().console_reverb; }
-// voice levels in the voice processor's 1/64 dB steps, glided over its 32-sample frame (sdk/runtime/xdk/dsound.cpp
-// RegisterLevel), or exact and ramped across each mixing block as in 0.9.5
-std::string VoiceLevels() { return app::Get().console_voice ? "CONSOLE" : "SIMPLE"; }
-void StepVoiceLevels(int) { app::Get().console_voice = !app::Get().console_voice; }
 // on 5.1 the sub channel low-passed at 120 Hz, as the console's Dolby Digital output carried it
 // (sdk/runtime/audio/xaudio2.cpp), or full range as in 0.9.5
 std::string SubLowpass() { return app::Get().sub_lowpass ? "CONSOLE (120 HZ)" : "FULL RANGE"; }
 void StepSubLowpass(int) { app::Get().sub_lowpass = !app::Get().sub_lowpass; }
-// the mix recorded into capture\ beside the exe (sdk/runtime/audio/capture.h), for setting beside a recording of the
-// console's
-std::string AudioCapture() { return audio::capture::On() ? "RECORDING" : "OFF"; }
-void StepAudioCapture(int) { audio::capture::Toggle(); }
-
 // the menus, HUD and font upscaled 4x on this PC (ui_upscale.cpp): on and off once built, and building them
-std::string UpscaledUi() { return UpscaledUiBuilt() ? OnOff(app::Get().generated_textures) : "NOT BUILT"; }
+std::string UpscaledUi() { return UiBuiltLately() ? OnOff(app::Get().generated_textures) : "NOT BUILT"; }
 void StepUpscaledUi(int) {
     if (UpscaledUiBuilt()) app::Get().generated_textures = !app::Get().generated_textures;
 }
-std::string BuildUi() { return UpscaledUiBuilt() ? "BUILD AGAIN" : "BUILD"; }
+std::string BuildUi() { return UiBuiltLately() ? "BUILD AGAIN" : "BUILD"; }
 // the menu font's letters from its typeface or its own (SetMenuFont), once built
 std::string UiFont() {
-    if (!UpscaledUiBuilt()) return "NOT BUILT";
-    if (!MenuTypefaceBuilt()) return "ORIGINAL (NO TYPEFACE)";
+    if (!UiBuiltLately()) return "NOT BUILT";
+    if (!TypefaceBuiltLately()) return "ORIGINAL (NO TYPEFACE)";
     return g_ui_typeface ? "TYPEFACE" : "ORIGINAL";
 }
 void StepUiFont(int) {
@@ -349,6 +414,24 @@ void StepUiFont(int) {
 }
 void RunBuildUi() {
     if (!StartUiUpscale()) LOGE("quick menu: the UI upscaler did not start");
+}
+
+// ---- UPDATES (update.h) ----
+
+std::string CheckUpdates() { return OnOff(g_check_updates == 1); }
+void StepCheckUpdates(int) { g_check_updates = g_check_updates == 1 ? 2 : 1; }
+void StepCheckNow(int) { CheckForUpdate(); }
+
+// a setting that is only on or off, and one that is a level (QuickRow)
+QuickRow Toggle(const char* label, std::string (*value)(), void (*step)(int)) {
+    QuickRow r{label, value, step};
+    r.toggle = true;
+    return r;
+}
+QuickRow Level(const char* label, std::string (*value)(), void (*step)(int), float (*level)()) {
+    QuickRow r{label, value, step};
+    r.level = level;
+    return r;
 }
 
 }  // namespace
@@ -361,14 +444,16 @@ const std::vector<QuickPage>& QuickPages() {
           {"HUD", HudLayout, StepHudLayout},
           {"CUTSCENE ZOOM", CutsceneZoom, StepCutsceneZoom},
           {"DISPLAY", Display, StepDisplay},
+          {"MONITOR", MonitorName, StepMonitor},
           {"RESOLUTION", Resolution, StepResolution},
           {"FRAME RATE CAP", FrameRate, StepFrameRate},
-          {"FRAME INTERPOLATION", FrameInterpolation, StepFrameInterpolation},
-          {"V-SYNC", Vsync, StepVsync},
-          {"HDR OUTPUT", HdrOutput, StepHdrOutput},
-          {"FPS COUNTER", FpsCounter, StepFpsCounter},
+          Toggle("FRAME INTERPOLATION", FrameInterpolation, StepFrameInterpolation),
+          Toggle("V-SYNC", Vsync, StepVsync),
+          Toggle("HDR OUTPUT", HdrOutput, StepHdrOutput),
+          Toggle("FPS COUNTER", FpsCounter, StepFpsCounter),
           {"MOUSE CURSOR", MouseCursor, StepMouseCursor},
-          {"SKIP LOGOS", SkipLogos, StepSkipLogos}}},
+          Toggle("PAUSE IN BACKGROUND", PauseOnFocusLoss, StepPauseOnFocusLoss),
+          Toggle("SKIP LOGOS", SkipLogos, StepSkipLogos)}},
         {"GRAPHICS",
          {{"RENDERER", RendererName, StepRenderer},
           {"RENDER SCALE", RenderScale, StepRenderScale},
@@ -376,48 +461,54 @@ const std::vector<QuickPage>& QuickPages() {
           {"UI FILTER", UiFilter, StepUiFilter},
           {"ANTI-ALIASING", AntiAliasing, StepAntiAliasing},
           {"MSAA", Msaa, StepMsaa},
-          {"UPSCALED UI", UpscaledUi, StepUpscaledUi},
+          Toggle("ASYNC SHADERS", AsyncShaders, StepAsyncShaders),
+          Toggle("UPSCALED UI", UpscaledUi, StepUpscaledUi),
           {"UI FONT", UiFont, StepUiFont},
           {"BUILD UPSCALED UI", BuildUi, StepNothing,
-           "Close the game and upscale its menus, HUD and font on this PC? It starts again when it is done.", RunBuildUi},
-          {"REPLACEMENT TEXTURES", CustomTextures, StepCustomTextures},
-          {"DUMP TEXTURES", DumpTextures, StepDumpTextures},
+           "Close the game and build the upscaled UI? The game will restart when it's done. Unsaved progress will be lost.", RunBuildUi},
+          Toggle("REPLACEMENT TEXTURES", CustomTextures, StepCustomTextures),
+          Toggle("DUMP TEXTURES", DumpTextures, StepDumpTextures),
           {"DUMP FORMAT", DumpFormat, StepDumpFormat}}},
-        {"SOUND", {{"AUDIO OUTPUT", AudioOutput, StepAudioOutput}}},
+        // the sound's other settings (3D distance and audio, reverb, voice levels) are in the settings file only
+        {"SOUND",
+         {{"AUDIO OUTPUT", AudioOutput, StepAudioOutput},
+          {"5.1 SUBWOOFER", SubLowpass, StepSubLowpass}}},
         {"CONTROLS",
-         {{"MODERN CONTROLS", ModernControls, StepModernControls},
+         {Toggle("MODERN CONTROLS", ModernControls, StepModernControls),
           {"LEFT STICK", LeftStick, StepLeftStick},
-          {"LOOK SENSITIVITY", LookSensitivity, StepLookSensitivity},
-          {"INVERT RIGHT STICK Y", InvertRightY, StepInvertRightY},
-          {"KEYBOARD AND MOUSE", KeyboardMouse, StepKeyboardMouse},
-          {"MOUSE SENSITIVITY", MouseSensitivity, StepMouseSensitivity},
-          {"INVERT MOUSE Y", InvertMouseY, StepInvertMouseY}}},
+          Level("LOOK SENSITIVITY", LookSensitivity, StepLookSensitivity, LookLevel),
+          Toggle("INVERT RIGHT STICK Y", InvertRightY, StepInvertRightY),
+          Toggle("KEYBOARD AND MOUSE", KeyboardMouse, StepKeyboardMouse),
+          {"A AND D", KeysMove, StepKeysMove},
+          Level("MOUSE SENSITIVITY", MouseSensitivity, StepMouseSensitivity, MouseLevel),
+          Toggle("INVERT MOUSE Y", InvertMouseY, StepInvertMouseY)}},
         {"KEYS", {}, PageKind::Keys},
         {"BUTTONS", {}, PageKind::Buttons},
         {"DEBUG",
          {{"STAGE SELECT", StageSelect, StepStageSelect},
           {"TO PLAY IT", StageHow, StepNothing},
-          {"AUDIO CAPTURE", AudioCapture, StepAudioCapture},
-          // the sound's accuracy work, each against what 0.9.5 did: CONSOLE is the game as the console plays it
-          {"3D DISTANCE", Distance, StepDistance},
-          {"3D AUDIO", Audio3d, StepAudio3d},
-          {"REVERB", Reverb, StepReverb},
-          {"VOICE LEVELS", VoiceLevels, StepVoiceLevels},
-          {"5.1 SUB", SubLowpass, StepSubLowpass}}},
+          Toggle("GOD MODE", GodModeOn, StepGodMode),
+          {"WATER RIPPLES", WaterRipples, StepWaterRipples}}},
+        {"UPDATES",
+         {Toggle("CHECK AT STARTUP", CheckUpdates, StepCheckUpdates),
+          {"CHECK NOW", UpdateState, StepCheckNow},
+          {"INSTALL VERSION", NewVersion, StepNothing,
+           "Close the game and update? Unsaved progress will be lost.",
+           InstallUpdate, UpdateAvailable},
+          {"THIS VERSION", ThisVersion, StepNothing}}},
     };
     return pages;
 }
 
-// the FPS counter, top left, in ImGui's default font
+// the FPS counter, top left, as the HUD's figures; the number ends at the same place whatever its digits' widths, so FPS
+// stands still
 void DrawFpsCounter(double fps) {
     if (!g_fps_counter) return;
-    char text[32];
-    std::snprintf(text, sizeof text, "%.0f FPS", fps);
+    std::string number = std::to_string(std::max(0, int(fps + 0.5)));
     ImDrawList* dl = ImGui::GetForegroundDrawList();
-    float s = std::max(16.0f, ImGui::GetIO().DisplaySize.y / 45.0f);
-    ImVec2 at(s * 0.6f, s * 0.5f);
-    dl->AddText(nullptr, s, ImVec2(at.x + 2, at.y + 2), IM_COL32(0, 0, 0, 200), text);
-    dl->AddText(nullptr, s, at, IM_COL32(255, 255, 96, 255), text);
+    float s = std::max(17.0f, ImGui::GetIO().DisplaySize.y / 40.0f), x = s * 0.7f + skin::Width(s, std::string(number.size(), '0'));
+    skin::TextHud(dl, s, x - skin::Width(s, number), s * 0.95f, number);
+    skin::TextHud(dl, s, x + s * 0.3f, s * 0.95f, "FPS");
 }
 
 // Debug mode (run_debug.bat sets XBE_CAPTURE_DIR), at the top right:
@@ -425,6 +516,7 @@ void DrawFpsCounter(double fps) {
 //   time read off the screen finds its place in logs\gunvalkyrie.log
 // - F3 captures the frame on screen, the renderer's draws, shaders, render targets and textures, into
 //   capture\<time> beside the exe; F4 marks a moment, a numbered line in the log. Both are logged with the clock's time.
+//   (F4 also starts and ends the runtime's sound capture, in debug mode or not: sound.capture and a .wav)
 // - F5 turns automatic captures on and off: while on, pressing fire, boost or dash (QuickPad, as the game gets them)
 //   captures three frames a fifth of a second apart, for a glitch too quick to press F3 for
 // Drawn by ImGui after the game's frame, so none of it is in a capture.
@@ -505,7 +597,7 @@ void DrawCaptureNotice() {
                noting ? IM_COL32(96, 255, 96, 255) : armed ? IM_COL32(255, 176, 64, 255) : IM_COL32(255, 255, 255, 140),
                noting  ? note
                : armed ? "AUTO CAPTURE ON: FIRE, BOOST OR DASH  F5: OFF"
-                       : "DEBUG MODE  F3: CAPTURE  F4: MARK  F5: AUTO CAPTURE");
+                       : "DEBUG MODE  F3: CAPTURE  F4: MARK, SOUND CAPTURE  F5: AUTO CAPTURE");
     ShadowText(dl, s * 1.4f, right, s * 1.7f, IM_COL32(255, 255, 255, 230), clock);
 }
 

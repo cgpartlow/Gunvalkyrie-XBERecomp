@@ -1,5 +1,6 @@
-// quick_menu.h: the quick menu, drawn with ImGui over the game in the game's own look. Adapted from the Links 2004
-// port's, with its KEYS page (the keyboard's and mouse's bindings) and a BUTTONS page for the controller's.
+// quick_menu.h: the quick menu, drawn with ImGui over the game in the look ui_skin.h takes from the game's own menus. Adapted
+// from the Links 2004 port's, with its KEYS page (the keyboard's and mouse's bindings) and a BUTTONS page for the
+// controller's.
 #include "common/quick_menu.h"
 
 #include <algorithm>
@@ -8,12 +9,14 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <map>
 #include <string>
 #include <vector>
 
 #include "app/app.h"
 #include "common/pc_controls.h"
-#include "common/ui_font.h"
+#include "common/tool_window.h"
+#include "common/ui_skin.h"
 #include "core/log.h"
 #include "imgui.h"
 
@@ -113,6 +116,20 @@ Clock::time_point g_repeat_at;
 uint32_t g_repeat = 0;
 bool g_controller_last = false;  // the footer names the controller's buttons, else the keys
 
+// what moves: each eased towards where it belongs, and drawn only (the input acts at once)
+struct Motion {
+    float open = 0;                      // the menu, 0 to 1 as it appears
+    float tube[8] = {};                  // each page's tube, dark to lit
+    skin::Swing needle;                  // the gauge's
+    float surge = 0;                     // the current in the lit tube: 1 as the page changes, dying down
+    float page = 1;                      // a page's rows, 0 to 1 as they appear
+    float row = 0;                       // the light on the selected row, in rows down the list as shown
+    int shown = -1, top = 0;             // the page and the first row that light was last on
+    std::map<std::string, float> knobs;  // each switch's lamp, each level's share
+    float ask = 0;                       // the question
+};
+Motion g_motion;
+
 int Pages() { return std::min(int(QuickPages().size()), 8); }
 
 PageKind PageOf(int page) {
@@ -153,8 +170,11 @@ std::vector<Item> Items(int page) {
             break;
     }
     int i = 0;
-    for (const QuickRow& r : pages[size_t(page)].rows)
-        out.push_back({r.confirm ? Kind::Action : Kind::Setting, r.label, r.value ? r.value() : std::string(), i++, {}, {}});
+    for (const QuickRow& r : pages[size_t(page)].rows) {
+        if (!r.shown || r.shown())
+            out.push_back({r.confirm ? Kind::Action : Kind::Setting, r.label, r.value ? r.value() : std::string(), i, {}, {}});
+        i++;
+    }
     return out;
 }
 
@@ -165,6 +185,7 @@ bool ImGuiKeyDown() {
 }
 
 void Open() {
+    g_motion = {};
     g_prev = ~0u;  // what is held now is not a press
     g_repeat = 0;
     g_capture = Capture::None;
@@ -221,12 +242,12 @@ void Accept(const Item& it) {
             break;
         case Kind::Action:
             if (PageOf(g_page) == PageKind::Keys) {
-                g_confirm = {true, "Put every key back as it first was?", [] {
+                g_confirm = {true, "Reset all keys to default?", [] {
                                  ResetBindings();
                                  app::Save();
                              }};
             } else if (PageOf(g_page) == PageKind::Buttons) {
-                g_confirm = {true, "Put every controller button back as it first was?", [] {
+                g_confirm = {true, "Reset all controller buttons to default?", [] {
                                  ResetPadBindings();
                                  app::Save();
                              }};
@@ -313,315 +334,212 @@ Acts ReadInput() {
 }
 
 // ---- drawing ----
-// In the game's look (its options screen and title menu, spr_optionscreen.spr and spr_title.spr): a dark navy panel in
-// a brass frame with rivets and valves, a glass plaque for the title, each row a glass tube with brass caps, teal with
-// teal letters, the selected one lit blue with yellow letters, yellow arrow flags, and the footer on a green circuit
-// board. Labels in Okolaks (the menus' thin art deco capitals), sentences in IPAMincho (the game's text), ui_font.h.
+// The pages are tubes plugged into the brass pipe down the left, as the choices are in the hub, the one shown lit blue
+// with electricity in it; the pipe bends under them at a gauge, whose needle points at the page, and runs on over the
+// boards the prompts are written on. The page's name hangs over its settings, as OPTIONS does over the game's, and they
+// are on the blue of the in-game menu's window, a lit tube round the selected one.
 
-ImU32 Rgb(int r, int g, int b, int a = 255) { return IM_COL32(r, g, b, a); }
-const ImU32 kNavyTop = Rgb(20, 22, 38, 246), kNavyBottom = Rgb(7, 8, 16, 246);
-const ImU32 kBrassLight = Rgb(240, 206, 132), kBrass = Rgb(184, 132, 62), kBrassDark = Rgb(84, 52, 20);
-const ImU32 kCopper = Rgb(196, 104, 44), kCopperDark = Rgb(96, 44, 16);
-const ImU32 kTealTop = Rgb(30, 78, 88), kTealBottom = Rgb(4, 18, 26), kTealRim = Rgb(70, 160, 160, 200);
-const ImU32 kTealText = Rgb(84, 226, 206), kTealDim = Rgb(46, 130, 124);
-const ImU32 kBlueTop = Rgb(120, 176, 255), kBlueBottom = Rgb(12, 36, 150), kBlueRim = Rgb(150, 200, 255);
-const ImU32 kYellow = Rgb(255, 240, 84), kGreen = Rgb(156, 244, 70), kAmber = Rgb(255, 172, 72);
-const ImU32 kOutline = Rgb(0, 10, 14, 230), kOutlineWarm = Rgb(40, 22, 0, 230);
-const ImU32 kBoard = Rgb(30, 44, 24, 250), kBoardDark = Rgb(16, 26, 14, 250), kTrace = Rgb(62, 86, 44, 120);
-const ImU32 kCream = Rgb(238, 234, 214), kRedFlag = Rgb(200, 30, 24);
+using skin::Box;
+using skin::Rgb;
 
-enum class Face { Label, Title, Text };
-ImFont* Font(Face f = Face::Label) {
-    ImFont* font = f == Face::Title ? UiBoldFont() : f == Face::Text ? UiTextFont() : UiFont();
-    return font ? font : ImGui::GetFont();
-}
-float Width(float size, const std::string& text, Face f = Face::Label) {
-    return Font(f)->CalcTextSizeA(size, 1e9f, 0.0f, text.c_str()).x;
-}
-// text with a dark edge round it, as the game's letters have
-void Text(ImDrawList* dl, float size, float x, float y, ImU32 colour, const std::string& text, Face f = Face::Label,
-          ImU32 edge = kOutline) {
-    float o = std::max(1.0f, size * 0.045f);
-    if (edge & IM_COL32_A_MASK)
-        for (int dy = -1; dy <= 1; dy++)
-            for (int dx = -1; dx <= 1; dx++)
-                if (dx || dy) dl->AddText(Font(f), size, ImVec2(x + float(dx) * o, y + float(dy) * o), edge, text.c_str());
-    dl->AddText(Font(f), size, ImVec2(x, y), colour, text.c_str());
-}
-void Centred(ImDrawList* dl, float size, float x, float y, float w, ImU32 colour, const std::string& text,
-             Face f = Face::Label, ImU32 edge = kOutline) {
-    Text(dl, size, x + (w - Width(size, text, f)) / 2, y, colour, text, f, edge);
-}
-// the size at which text fits in w, at most size
-float Fit(float size, float w, const std::string& text, Face f = Face::Label) {
-    float need = Width(size, text, f);
-    return need > w && need > 0 ? size * w / need : size;
-}
-bool Inside(ImVec2 p, float x0, float y0, float x1, float y1) { return p.x >= x0 && p.x < x1 && p.y >= y0 && p.y < y1; }
-
-ImU32 Mix(ImU32 a, ImU32 b, float t) {
-    auto ch = [&](int s) {
-        float x = float((a >> s) & 0xFF), y = float((b >> s) & 0xFF);
-        return ImU32(x + (y - x) * t + 0.5f) << s;
-    };
-    return ch(0) | ch(8) | ch(16) | ch(24);
-}
-
-// a rounded rect filled top to bottom from one colour through a lighter band near the top (glass) to another
-void Glass(ImDrawList* dl, float x0, float y0, float x1, float y1, ImU32 top, ImU32 bottom, ImU32 rim, float r) {
-    r = std::min(r, std::min(x1 - x0, y1 - y0) * 0.5f);
-    std::vector<ImVec2> pts;
-    auto corner = [&](float cx, float cy, float a0) {
-        for (int k = 0; k <= 8; k++) {
-            float a = a0 + float(k) * (3.14159265f / 2) / 8;
-            pts.push_back(ImVec2(cx + std::cos(a) * r, cy + std::sin(a) * r));
-        }
-    };
-    corner(x1 - r, y0 + r, -3.14159265f / 2);
-    corner(x1 - r, y1 - r, 0);
-    corner(x0 + r, y1 - r, 3.14159265f / 2);
-    corner(x0 + r, y0 + r, 3.14159265f);
-    auto colour = [&](float y) {
-        float t = (y - y0) / std::max(1.0f, y1 - y0);
-        ImU32 shine = Mix(top, Rgb(255, 255, 255, int((top >> 24) & 0xFF)), 0.35f);
-        if (t < 0.22f) return Mix(top, shine, t / 0.22f);
-        if (t < 0.42f) return Mix(shine, top, (t - 0.22f) / 0.2f);
-        return Mix(top, bottom, (t - 0.42f) / 0.58f);
-    };
-    // a fan from the middle, each vertex coloured by its height
-    ImVec2 uv = ImGui::GetFontTexUvWhitePixel();
-    int n = int(pts.size());
-    dl->PrimReserve(n * 3, n + 1);
-    ImDrawIdx base = ImDrawIdx(dl->_VtxCurrentIdx);
-    ImVec2 c((x0 + x1) / 2, (y0 + y1) / 2);
-    dl->PrimWriteVtx(c, uv, colour(c.y));
-    for (const ImVec2& p : pts) dl->PrimWriteVtx(p, uv, colour(p.y));
-    for (int k = 0; k < n; k++) {
-        dl->PrimWriteIdx(base);
-        dl->PrimWriteIdx(ImDrawIdx(base + 1 + k));
-        dl->PrimWriteIdx(ImDrawIdx(base + 1 + (k + 1) % n));
-    }
-    if (rim & IM_COL32_A_MASK) dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), rim, r, 0, std::max(1.0f, (y1 - y0) * 0.04f));
-}
-// a brass bar: light along its middle, dark at its edges
-void Brass(ImDrawList* dl, float x0, float y0, float x1, float y1, bool across = true) {
-    if (across) {
-        float ym = (y0 + y1) / 2;
-        dl->AddRectFilledMultiColor(ImVec2(x0, y0), ImVec2(x1, ym), kBrassDark, kBrassDark, kBrassLight, kBrassLight);
-        dl->AddRectFilledMultiColor(ImVec2(x0, ym), ImVec2(x1, y1), kBrassLight, kBrassLight, kBrassDark, kBrassDark);
-    } else {
-        float xm = (x0 + x1) / 2;
-        dl->AddRectFilledMultiColor(ImVec2(x0, y0), ImVec2(xm, y1), kBrassDark, kBrassLight, kBrassLight, kBrassDark);
-        dl->AddRectFilledMultiColor(ImVec2(xm, y0), ImVec2(x1, y1), kBrassLight, kBrassDark, kBrassDark, kBrassLight);
-    }
-}
-void Rivet(ImDrawList* dl, float x, float y, float r) {
-    dl->AddCircleFilled(ImVec2(x, y), r, kBrassDark);
-    dl->AddCircleFilled(ImVec2(x, y), r * 0.8f, kBrass);
-    dl->AddCircleFilled(ImVec2(x - r * 0.25f, y - r * 0.25f), r * 0.35f, kBrassLight);
-}
-// a valve on a pipe: a copper wheel with spokes and a lamp
-void Valve(ImDrawList* dl, float x, float y, float r, ImU32 lamp) {
-    dl->AddCircleFilled(ImVec2(x, y), r, kCopperDark);
-    dl->AddCircle(ImVec2(x, y), r * 0.86f, kCopper, 0, r * 0.18f);
-    for (int k = 0; k < 4; k++) {
-        float a = float(k) * 3.14159265f / 4;
-        ImVec2 d(std::cos(a) * r * 0.8f, std::sin(a) * r * 0.8f);
-        dl->AddLine(ImVec2(x - d.x, y - d.y), ImVec2(x + d.x, y + d.y), kCopper, r * 0.12f);
-    }
-    dl->AddCircleFilled(ImVec2(x, y), r * 0.38f, lamp);
-    dl->AddCircleFilled(ImVec2(x - r * 0.12f, y - r * 0.12f), r * 0.14f, Rgb(255, 255, 230, 200));
-}
-// a glass tube between brass caps, lit blue when on
-void Tube(ImDrawList* dl, float x0, float y0, float x1, float y1, bool on) {
-    float h = y1 - y0, cap = h * 0.55f;
-    if (on) dl->AddRectFilled(ImVec2(x0 + cap * 0.5f, y0 - h * 0.12f), ImVec2(x1 - cap * 0.5f, y1 + h * 0.12f), Rgb(60, 120, 255, 46), h * 0.6f);
-    Glass(dl, x0 + cap * 0.6f, y0 + h * 0.1f, x1 - cap * 0.6f, y1 - h * 0.1f, on ? kBlueTop : kTealTop,
-          on ? kBlueBottom : kTealBottom, on ? kBlueRim : kTealRim, h * 0.4f);
-    for (float cx : {x0, x1 - cap}) {
-        Glass(dl, cx, y0, cx + cap, y1, kBrass, kBrassDark, kBrassDark, h * 0.18f);
-        dl->AddRectFilled(ImVec2(cx + cap * 0.3f, y0 + h * 0.12f), ImVec2(cx + cap * 0.42f, y1 - h * 0.12f), kBrassLight);
-    }
-}
-// a flag on a post: the game's arrows, pointing left (-1) or right, its tip at x
-void Flag(ImDrawList* dl, float x, float y, float h, int dir, ImU32 colour) {
-    float w = h * 0.8f * float(dir), post = x - w;
-    dl->AddRectFilled(ImVec2(std::min(post, post - float(dir) * h * 0.14f), y - h * 0.08f),
-                      ImVec2(std::max(post, post - float(dir) * h * 0.14f), y + h * 1.08f), kBrass);
-    dl->AddTriangleFilled(ImVec2(x, y + h / 2), ImVec2(post, y), ImVec2(post, y + h), colour);
-    dl->AddTriangleFilled(ImVec2(x - w * 0.35f, y + h / 2), ImVec2(post, y + h * 0.1f), ImVec2(post, y + h * 0.5f),
-                          Mix(colour, Rgb(255, 255, 255), 0.35f));
-}
-// a green circuit board in a brass frame, its traces always the same
-void Board(ImDrawList* dl, float x0, float y0, float x1, float y1, float u) {
-    dl->AddRectFilledMultiColor(ImVec2(x0, y0), ImVec2(x1, y1), kBoard, kBoard, kBoardDark, kBoardDark);
-    uint32_t seed = 0x9E3779B9u;
-    auto rnd = [&]() {
-        seed ^= seed << 13, seed ^= seed >> 17, seed ^= seed << 5;
-        return float(seed % 10000) / 10000.0f;
-    };
-    float w = x1 - x0, h = y1 - y0, t = std::max(1.0f, u * 0.18f);
-    for (int k = 0; k < 26; k++) {
-        float x = x0 + rnd() * w, y = y0 + rnd() * h, len = (0.04f + rnd() * 0.16f) * w;
-        float x2 = std::min(x1 - t, x + len), y2 = std::min(y1 - t, y + rnd() * h * 0.5f);
-        dl->AddLine(ImVec2(x, y), ImVec2(x2, y), kTrace, t);
-        dl->AddLine(ImVec2(x2, y), ImVec2(x2, y2), kTrace, t);
-        dl->AddCircleFilled(ImVec2(x2, y2), t * 1.6f, kTrace);
-    }
-    float b = u * 0.7f;
-    Brass(dl, x0 - b, y0 - b, x1 + b, y0);
-    Brass(dl, x0 - b, y1, x1 + b, y1 + b);
-    Brass(dl, x0 - b, y0, x0, y1, false);
-    Brass(dl, x1, y0, x1 + b, y1, false);
-}
-
-const char* Footer(const Item* it) {
+std::vector<skin::Prompt> Footer(const Item* it) {
     bool pad = g_controller_last;
     if (g_capture == Capture::Key)
-        return pad ? "PRESS A KEY, A MOUSE BUTTON OR THE WHEEL FOR IT      B: CANCEL"
-                   : "PRESS A KEY, A MOUSE BUTTON OR THE WHEEL FOR IT      (5 SECONDS)";
-    if (g_capture == Capture::Button) return "PRESS THE CONTROLLER'S BUTTON FOR IT      ESC: CANCEL";
+        return pad ? std::vector<skin::Prompt>{{"", "PRESS A KEY OR MOUSE BUTTON"}, {"B", "CANCEL"}}
+                   : std::vector<skin::Prompt>{{"", "PRESS A KEY OR MOUSE BUTTON (5 SECONDS)"}};
+    if (g_capture == Capture::Button) return {{"", "PRESS A CONTROLLER BUTTON"}, {"ESC", "CANCEL"}};
     if (it && it->kind == Kind::Bind)
-        return pad ? "A: CHANGE KEY      X: CLEAR      LEFT / RIGHT: KEY OR ALTERNATE      B: CLOSE"
-                   : "ENTER: CHANGE KEY      DELETE: CLEAR      LEFT / RIGHT: KEY OR ALTERNATE      ESC: CLOSE";
+        return pad ? std::vector<skin::Prompt>{{"A", "CHANGE KEY"}, {"X", "CLEAR"}, {"D-PAD", "KEY OR ALTERNATE"}, {"B", "CLOSE"}}
+                   : std::vector<skin::Prompt>{{"ENTER", "CHANGE KEY"}, {"DEL", "CLEAR"}, {"ARROWS", "KEY OR ALTERNATE"}, {"ESC", "CLOSE"}};
     if (it && it->kind == Kind::PadBind)
-        return pad ? "A: CHANGE BUTTON (THE OTHER BUTTON SWAPS)      B: CLOSE"
-                   : "ENTER: CHANGE BUTTON (THE OTHER BUTTON SWAPS)      ESC: CLOSE";
-    return pad ? "D-PAD: SELECT AND CHANGE      A: CHANGE      TRIGGERS: PAGE      B: CLOSE"
-               : "ARROWS: SELECT AND CHANGE      ENTER: CHANGE      Q / E: PAGE      ESC OR F1: CLOSE";
+        return {{pad ? "A" : "ENTER", "CHANGE BUTTON"}, {pad ? "B" : "ESC", "CLOSE"}};
+    return {{pad ? "D-PAD" : "ARROWS", "SELECT AND CHANGE"}, {pad ? "A" : "ENTER", "CHANGE"}, {pad ? "B" : "ESC", "CLOSE"}};
+}
+
+// the question an action asks, or whether to leave the game: the port's other windows' panel (tool_window.h) in the
+// middle of the screen. YES and NO, the lit one pressed by A or Enter; the mouse lights the one it moves onto, and a
+// click presses it
+void DrawConfirm(ImDrawList* dl, float W, float H, float u, Acts& acts) {
+    Motion& m = g_motion;
+    m.ask = skin::Ease(m.ask, 1, 18);
+    skin::Backdrop(dl, m.ask);
+    ToolPanel p;
+    p.bar = false;
+    p.text = g_confirm.text;
+    p.buttons = {"YES", "NO"};
+    p.lit = g_confirm.choice;
+    float v = u * kQuestionSize;  // a little smaller than those windows, its letters no smaller
+    p.letters = 1.14f;
+    Box plate{std::floor((W - v * skin::kPanelWide) / 2), std::floor((H - v * skin::kPanelHigh) / 2), 0, 0};
+    plate.x1 = plate.x0 + std::floor(v * skin::kPanelWide), plate.y1 = plate.y0 + std::floor(v * skin::kPanelHigh);
+    ToolPlaces at = ToolLayout(p, plate, v);
+    ImVec2 mouse = ImGui::GetIO().MousePos, by = ImGui::GetIO().MouseDelta;
+    bool click = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+    for (int i = 0; i < 2; i++) {
+        if (!at.buttons[size_t(i)].Has(mouse)) continue;
+        if (click || by.x != 0 || by.y != 0) g_confirm.choice = p.lit = i;
+        if (click) acts.accept = true;
+    }
+    int from = dl->VtxBuffer.Size;
+    DrawToolStill(dl, p, plate, v);
+    DrawToolLive(dl, p, plate, v);
+    skin::FadeFrom(dl, from, m.ask, (1 - m.ask) * u * 1.5f);
 }
 
 // Draws the menu and takes the mouse's part of the input, which needs to know where things are
-void DrawConfirm(ImDrawList* dl, float W, float H, float u, float pw, Acts& acts);
-
 void Draw(std::vector<Item>& items, Acts& acts) {
     ImGuiIO& io = ImGui::GetIO();
     float W = io.DisplaySize.x, H = io.DisplaySize.y;
+    float u = std::min(H, W / 1.5f) / 100.0f;  // a hundredth of the screen's height, less on narrow screens
     ImDrawList* dl = ImGui::GetForegroundDrawList();
-    dl->AddRectFilled(ImVec2(0, 0), ImVec2(W, H), Rgb(0, 0, 0, 150));
     if (g_exit_only) {  // the question alone (ExitPrompt)
-        float u = std::min(H, W / 1.5f) / 100.0f;
-        DrawConfirm(dl, W, H, u, std::min(W * 0.94f, u * 112.0f), acts);
+        DrawConfirm(dl, W, H, u, acts);
         return;
     }
     bool asking = g_confirm.open;  // as the frame began: a click that asks is not also the answer
-    bool moved = !asking && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0);
-    bool clicked = !asking && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
-    if (g_capture != Capture::None) clicked = moved = false;  // the click may be the key a binding gets
+    bool busy = asking || g_capture != Capture::None;  // a click or the wheel is not for the rows (it may be the key a binding gets)
+    bool moved = !busy && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0);
+    bool clicked = !busy && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
     ImVec2 mouse = io.MousePos;
     int pages = Pages();
+    Motion& m = g_motion;
+    m.open = skin::Ease(m.open, 1, 16);
+    if (!asking) m.ask = 0;
 
-    float u = std::min(H, W / 1.5f) / 100.0f;  // a hundredth of the screen's height, less on narrow screens
-    float pw = std::min(W * 0.94f, u * 112.0f), ph = u * 82.0f;
-    float px = (W - pw) / 2, py = (H - ph) / 2;
-    // the panel in its brass frame, pipes with valves down its sides
-    float fr = u * 1.1f;
-    dl->AddRectFilledMultiColor(ImVec2(px, py), ImVec2(px + pw, py + ph), kNavyTop, kNavyTop, kNavyBottom, kNavyBottom);
-    Brass(dl, px - fr, py - fr, px + pw + fr, py);
-    Brass(dl, px - fr, py + ph, px + pw + fr, py + ph + fr);
-    Brass(dl, px - fr, py, px, py + ph, false);
-    Brass(dl, px + pw, py, px + pw + fr, py + ph, false);
-    for (float x : {px - fr * 0.5f, px + pw + fr * 0.5f})
-        for (float y : {py - fr * 0.5f, py + ph + fr * 0.5f}) Rivet(dl, x, y, fr * 0.95f);
-    float pipe_l = px + u * 2.2f, pipe_r = px + pw - u * 2.2f, pipe_w = u * 0.9f;
-    for (float x : {pipe_l, pipe_r}) Brass(dl, x - pipe_w / 2, py + u * 3, x + pipe_w / 2, py + ph - u * 3, false);
+    skin::Backdrop(dl, m.open);
+    int all = dl->VtxBuffer.Size;
+    float pw = std::floor(u * skin::kMenuWide), ph = std::floor(u * skin::kMenuHigh);
+    Box p{std::floor((W - pw) / 2), std::floor((H - ph) / 2), 0, 0};
+    p.x1 = p.x0 + pw, p.y1 = p.y0 + ph;
+    skin::Menu(dl, p, u);
 
-    // the title on a glass plaque between copper rods
-    float head = u * 11.0f, plaque_w = std::min(pw * 0.5f, u * 46.0f), plaque_h = u * 6.4f;
-    float plx = px + (pw - plaque_w) / 2, ply = py + (head - plaque_h) / 2 + u * 0.4f;
-    dl->AddRectFilledMultiColor(ImVec2(px + u * 4, ply + plaque_h * 0.38f), ImVec2(px + pw - u * 4, ply + plaque_h * 0.62f),
-                                kCopper, kCopper, kCopperDark, kCopperDark);
-    Glass(dl, plx - u * 1.2f, ply - u * 0.8f, plx + plaque_w + u * 1.2f, ply + plaque_h + u * 0.8f, kCopper, kCopperDark,
-          kBrassDark, u * 1.6f);
-    Glass(dl, plx, ply, plx + plaque_w, ply + plaque_h, Rgb(60, 140, 220), Rgb(6, 30, 70), kBlueRim, u * 1.0f);
-    Centred(dl, u * 4.4f, plx, ply + (plaque_h - u * 4.4f) / 2, plaque_w, kGreen, "QUICK MENU", Face::Title);
-
-    // the pages, as small tubes
-    float tabs = u * 6.0f, ty = py + head;
-    float tx0 = px + u * 5, tx1 = px + pw - u * 5;
-    float tw = pages ? (tx1 - tx0) / float(pages) : tx1 - tx0;
-    for (int p = 0; p < pages; p++) {
-        float x0 = tx0 + tw * float(p);
-        bool on = p == g_page;
-        if (clicked && Inside(mouse, x0, ty, x0 + tw, ty + tabs) && !on) {
-            g_page = p;
+    // the pages, a tube each
+    for (int i = 0; i < std::min(pages, skin::kMenuPages); i++) {
+        const char* title = QuickPages()[size_t(i)].title;
+        Box glass = skin::MenuPage(p, i, u), hit{p.x0, glass.mid() - u * 3.4f, p.x0 + u * 35, glass.mid() + u * 3.4f};
+        bool hover = !busy && !g_controller_last && hit.Has(mouse);
+        if (clicked && hit.Has(mouse) && i != g_page) {
+            g_page = i;
+            g_slot = 0;
             items = Items(g_page);
-            on = true;
+            clicked = false;
         }
-        Tube(dl, x0 + u * 0.4f, ty + u * 0.6f, x0 + tw - u * 0.4f, ty + tabs - u * 0.6f, on);
-        const char* title = QuickPages()[size_t(p)].title;
-        float ts = Fit(u * 2.7f, tw - u * 5, title);
-        Centred(dl, ts, x0, ty + (tabs - ts) / 2, tw, on ? kYellow : kTealDim, title, Face::Label,
-                on ? kOutlineWarm : kOutline);
+        bool on = i == g_page;
+        float& lit = m.tube[i];
+        lit = m.shown < 0 ? float(on) : skin::Ease(lit, float(on), 14);
+        // the light in it wavers a little
+        double now = ImGui::GetTime();
+        float waver = 0.93f + 0.05f * float(std::sin(now * 9.1)) * float(std::sin(now * 5.3)) + 0.02f * float(std::sin(now * 31));
+        skin::MenuPageLit(dl, p, i, lit * waver, u);
+        if (on) skin::Current(dl, glass, 0.62f + 0.38f * m.surge, u, uint32_t(i + 1));
+        float size = skin::Fit(u * 2.9f, glass.w() - u * 0.8f, title), x = glass.x0 + (glass.w() - skin::Width(size, title)) / 2;
+        if (lit > 0.5f) skin::TextGlow(dl, size, x, glass.mid(), skin::kLit, Rgb(0, 16, 84), title);
+        else skin::TextUnlit(dl, size, x, glass.mid(), title, hover ? 1.0f : 0.0f);
     }
+    std::vector<skin::Prompt> turn = g_controller_last ? std::vector<skin::Prompt>{{"LT", ""}, {"RT", "PAGE"}}
+                                                       : std::vector<skin::Prompt>{{"Q", ""}, {"E", "PAGE"}};
+    float foot = p.y0 + u * 80.8f;
+    skin::Prompts(dl, p.x0 + u * 3.6f, foot, u * 23.6f, u * 1.95f, turn.data(), int(turn.size()), g_controller_last);
 
-    // the footer's circuit board (its text once the selected row is known, below)
-    float foot = u * 7.0f;
-    float bx0 = px + u * 5, bx1 = px + pw - u * 5, by0 = py + ph - foot - u * 0.6f, by1 = py + ph - u * 1.8f;
-    Board(dl, bx0, by0, bx1, by1, u);
-
-    // the items: as many as fit, scrolled to keep the selected one in view
+    // the page shown, and its settings: as many as fit, scrolled to keep the selected one in view
+    if (m.shown != g_page) {
+        m.page = m.shown < 0 ? 1.0f : 0.0f;
+        m.surge = 1;
+    }
+    m.page = skin::Ease(m.page, 1, 14);
+    m.surge = skin::Ease(m.surge, 0, 4);
+    int page_from = dl->VtxBuffer.Size;
+    float x0 = std::floor(p.x0 + u * 43.6f), x1 = x0 + u * 81, text_x = x0 + u * 3.1f;
+    if (g_page < pages) {  // its name in the sign over the screen
+        const char* title = QuickPages()[size_t(g_page)].title;
+        float size = u * 4.3f;
+        skin::TextSign(dl, size, p.x0 + u * 83.65f - skin::Width(size, title) / 2, p.y0 + u * 1.6f, title);
+    }
     int n = int(items.size());
     int& sel = g_row[g_page];
     int& top = g_scroll[g_page];
     sel = std::clamp(sel, 0, std::max(0, n - 1));
     if (n && items[size_t(sel)].kind == Kind::Header) MoveRow(items, 1);
-    bool busy = asking || g_capture != Capture::None;  // a click or the wheel is not for the rows
-    if (busy) clicked = moved = false;
-    float x0 = px + u * 5, x1 = px + pw - u * 5;
-    float ly0 = ty + tabs + u * 1.6f, ly1 = by0 - u * 2.0f;
-    float rh = u * 4.8f, size = u * 2.9f;
+    float ly0 = std::floor(p.y0 + u * 8.3f), ly1 = p.y0 + u * 71.2f;
+    float rh = std::floor(u * 4.8f), size = u * 2.45f;
     int fit = std::max(1, int((ly1 - ly0) / rh));
     // the wheel moves the selection
     if (!busy && io.MouseWheel != 0 && n) MoveRow(items, io.MouseWheel > 0 ? -1 : 1);
     top = std::clamp(top, sel - fit + 1, sel);
     top = std::clamp(top, 0, std::max(0, n - fit));
+    // the mouse picks what it moves over, before anything is drawn
+    if (moved && mouse.x >= x0 && mouse.x < x1 && mouse.y >= ly0) {
+        int i = top + int((mouse.y - ly0) / rh);
+        if (i < std::min(n, top + fit) && items[size_t(i)].kind != Kind::Header) sel = i;
+    }
+    // more rows than fit: a rail at the right, its slide where the ones shown are
+    if (n > fit) {
+        float rx = std::floor(x1 + u * 0.8f), rw = std::max(3.0f, std::floor(u * 0.66f)), half = std::floor(rw / 2);
+        float r1 = ly0 + rh * float(fit), e = std::max(1.0f, std::floor(u * 0.1f + 0.5f));
+        float s0 = std::floor(ly0 + (r1 - ly0) * float(top) / float(n)), s1 = std::floor(ly0 + (r1 - ly0) * float(top + fit) / float(n));
+        ImU32 left = Rgb(140, 88, 36), bright = Rgb(246, 204, 128), dark = Rgb(98, 54, 20);
+        dl->AddRectFilled({rx - e, ly0 - e}, {rx + rw + e, r1 + e}, Rgb(112, 66, 26), rw / 2);
+        dl->AddRectFilled({rx, ly0}, {rx + rw, r1}, Rgb(2, 3, 10), rw / 2);
+        dl->AddRectFilledMultiColor({rx, s0}, {rx + half, s1}, left, bright, bright, left);
+        dl->AddRectFilledMultiColor({rx + half, s0}, {rx + rw, s1}, bright, dark, dark, bright);
+        for (int k = -2; k <= 2; k++) {  // grooves across its middle
+            float gy = std::floor((s0 + s1) / 2 + float(k) * u * 0.6f);
+            dl->AddRectFilled({rx, gy}, {rx + rw, gy + e}, Rgb(40, 20, 8, 200));
+        }
+    }
     // a binding's columns: what it does, the controller's button, its two keys (a controller binding: its one button)
-    float col_button = x0 + (x1 - x0) * 0.42f, key_w = (x1 - x0) * 0.155f;
-    float col_key[2] = {x0 + (x1 - x0) * 0.60f, x0 + (x1 - x0) * 0.775f};
+    float wide = x1 - u * 2.4f - x0;  // inside the lit tube's end
+    float col_button = x0 + wide * 0.40f, key_w = wide * 0.195f;
+    float col_key[2] = {x0 + wide * 0.605f, x0 + wide * 0.805f};
+
+    // the light slides to the row selected, and is there at once on a page just opened or scrolled
+    float want = float(sel - top);
+    m.row = m.shown != g_page || m.top != top ? want : skin::Ease(m.row, want, 30);
+    m.shown = g_page;
+    m.top = top;
+    if (n) skin::Row(dl, x0 - u * 0.5f, ly0 + rh * (m.row + 0.5f), u);
+
     for (int i = top; i < n && i < top + fit; i++) {
         Item& it = items[size_t(i)];
-        float y = ly0 + rh * float(i - top), text_y = y + (rh - size) / 2;
+        Box row{x0, ly0 + rh * float(i - top), x1, ly0 + rh * float(i - top + 1)};
+        float mid = row.mid();
         if (it.kind == Kind::Header) {
-            float hs = u * 2.2f, hy = y + rh - hs - u * 1.0f;
-            Text(dl, hs, x0 + u * 4.2f, hy, kTealDim, it.label);
-            Text(dl, hs, col_button, hy, kTealDim, it.button);
+            float hs = u * 1.8f, hy = mid + u * 0.5f;
+            skin::Text(dl, hs, text_x, hy, skin::kDim, it.label);
+            skin::Text(dl, hs, col_button, hy, skin::kDim, it.button);
+            bool one = it.keys[1].empty();  // a controller binding's field is as wide as both keys'
             for (int k = 0; k < 2; k++)
-                if (!it.keys[k].empty()) Centred(dl, hs, col_key[k], hy, key_w, kTealDim, it.keys[k]);
-            Brass(dl, x0 + u * 2, y + rh - u * 0.6f, x1 - u * 2, y + rh - u * 0.2f);
+                if (!it.keys[k].empty()) skin::TextCentred(dl, hs, col_key[k], hy, one ? x0 + wide - col_key[0] : key_w, skin::kDim, it.keys[k]);
             continue;
         }
-        bool hover = Inside(mouse, x0, y, x1, y + rh);
-        if (hover && moved) sel = i;
-        bool on = i == sel;
-        // a valve on each pipe beside its row, lit for the selected one
-        Valve(dl, pipe_l, y + rh / 2, u * 1.5f, on ? Rgb(255, 226, 80) : Rgb(150, 84, 20));
-        Valve(dl, pipe_r, y + rh / 2, u * 1.5f, on ? Rgb(255, 226, 80) : Rgb(150, 84, 20));
-        Tube(dl, x0, y + u * 0.35f, x1, y + rh - u * 0.35f, on);
-        ImU32 colour = on ? kYellow : kTealText;
-        ImU32 edge = on ? kOutlineWarm : kOutline;
+        bool on = i == sel, hit = clicked && row.Has(mouse);
+        if (!on && i + 1 != sel && i + 1 < std::min(n, top + fit))  // between rows, but not along the light
+            skin::Line(dl, text_x, x1 - u * 3.0f, row.y1, u, Rgb(120, 200, 220, 36), Rgb(120, 200, 220, 14));
+        ImU32 label = on ? skin::kLit : skin::kText;
         if (it.kind == Kind::Bind || it.kind == Kind::PadBind) {
-            float s2 = u * 2.4f;
-            float ls = Fit(s2, col_button - x0 - u * 5.5f, it.label), bs = Fit(s2 * 0.9f, col_key[0] - col_button - u * 1.5f, it.button);
-            Text(dl, ls, x0 + u * 4.2f, y + (rh - ls) / 2, colour, it.label, Face::Label, edge);
-            Text(dl, bs, col_button, y + (rh - bs) / 2, on ? kAmber : Mix(kTealDim, kTealText, 0.4f), it.button, Face::Label,
-                 kOutline);
+            float s = u * 2.2f;
+            skin::Text(dl, skin::Fit(s, col_button - text_x - u * 1.5f, it.label), text_x, mid, label, it.label);
+            skin::Text(dl, skin::Fit(s * 0.92f, col_key[0] - col_button - u * 1.5f, it.button), col_button, mid,
+                       on ? Rgb(190, 222, 255) : skin::kDim, it.button);
             int cells = it.kind == Kind::Bind ? 2 : 1;
             for (int k = 0; k < cells; k++) {
-                float kx = col_key[k], kw = it.kind == Kind::Bind ? key_w : col_key[1] + key_w - col_key[0];
-                float ky = y + u * 0.75f, kh = rh - u * 1.5f;
-                bool key_on = on && (it.kind == Kind::PadBind || g_slot == k);
-                if (hover && moved && Inside(mouse, kx, y, kx + kw, y + rh) && it.kind == Kind::Bind) g_slot = k;
-                Glass(dl, kx, ky, kx + kw, ky + kh, key_on ? kBlueTop : kTealTop, key_on ? kBlueBottom : kTealBottom,
-                      key_on ? kYellow : kTealRim, kh * 0.3f);
-                bool waiting = key_on && ((it.kind == Kind::Bind && g_capture == Capture::Key) ||
+                Box cell{col_key[k], row.y0, it.kind == Kind::Bind ? col_key[k] + key_w : x1 - u * 2.4f, row.y1};
+                if (moved && cell.Has(mouse) && it.kind == Kind::Bind) g_slot = k;
+                bool chosen = on && (it.kind == Kind::PadBind || g_slot == k);
+                bool waiting = chosen && ((it.kind == Kind::Bind && g_capture == Capture::Key) ||
                                           (it.kind == Kind::PadBind && g_capture == Capture::Button));
-                std::string label = waiting ? (it.kind == Kind::Bind ? "PRESS A KEY" : "PRESS A BUTTON")
-                                            : it.keys[k].empty() ? "-" : it.keys[k];
-                float ks = Fit(s2 * 0.9f, kw - u * 1.2f, label);
-                Centred(dl, ks, kx, ky + (kh - ks) / 2, kw, waiting || key_on ? kYellow : kTealText, label, Face::Label,
-                        key_on ? kOutlineWarm : kOutline);
-                if (clicked && Inside(mouse, kx, y, kx + kw, y + rh)) {
+                // a window in a copper frame; the chosen one lit round its glass, and it glows amber while it waits
+                Box well{std::floor(cell.x0 + u * 0.4f), std::floor(cell.y0 + u * 0.56f), std::floor(cell.x1 - u * 0.4f), std::floor(cell.y1 - u * 0.56f)};
+                float beat = waiting ? 0.5f + 0.5f * std::sin(float(ImGui::GetTime()) * 7) : 0, in = std::floor(u * 0.46f);
+                skin::Well(dl, well, u);
+                ImVec2 a(well.x0 + in, well.y0 + in), b(well.x1 - in, well.y1 - in);
+                if (waiting) dl->AddRectFilled(a, b, skin::Mix(Rgb(70, 28, 4), Rgb(168, 78, 10), beat));
+                if (chosen) dl->AddRect(a, b, skin::kLit, 0, 0, std::max(1.0f, u * 0.15f));
+                std::string text = waiting ? (it.kind == Kind::Bind ? "PRESS A KEY" : "PRESS A BUTTON")
+                                           : it.keys[k].empty() ? "-" : it.keys[k];
+                skin::TextCentred(dl, skin::Fit(s * 0.94f, cell.w() - u * 2.0f, text), cell.x0, mid, cell.w(),
+                                  waiting ? skin::kLit : it.keys[k].empty() ? skin::kDim : skin::kFigure, text);
+                if (clicked && cell.Has(mouse)) {
                     sel = i;
                     g_slot = k;
                     Accept(it);
@@ -629,74 +547,57 @@ void Draw(std::vector<Item>& items, Acts& acts) {
             }
             continue;
         }
-        Text(dl, size, x0 + u * 4.2f, text_y, colour, it.label, Face::Label, edge);
-        if (it.kind == Kind::Setting) {
-            float vs = Fit(size, (x1 - x0) * 0.42f, it.value);
-            float vw = Width(vs, it.value), vx = x1 - u * 8.0f - vw;
-            Text(dl, vs, vx, y + (rh - vs) / 2, on ? kYellow : kAmber, it.value, Face::Label, kOutlineWarm);
-            if (on) {
-                float ah = size * 0.78f, ay = y + (rh - ah) / 2;
-                Flag(dl, vx - u * 1.4f - ah * 0.95f, ay, ah, -1, kYellow);  // its tip clear of the value
-                Flag(dl, x1 - u * 4.2f, ay, ah, 1, kYellow);
+        const QuickRow* setting = PageOf(g_page) == PageKind::Settings ? &QuickPages()[size_t(g_page)].rows[size_t(it.index)] : nullptr;
+        float right = x1 - u * 5.6f, room = (x1 - x0) * 0.46f;
+        skin::Text(dl, skin::Fit(size, x1 - x0 - room - u * 4, it.label), text_x, mid, label, it.label);
+        if (setting && setting->toggle && (it.value == "ON" || it.value == "OFF")) {  // on or off: a switch
+            bool yes = it.value == "ON";
+            auto [knob, made] = m.knobs.try_emplace(it.label, float(yes));
+            knob->second = skin::Ease(knob->second, float(yes), 18);
+            skin::Switch(dl, x1 - u * 3.2f, mid, u, knob->second);
+            skin::TextRight(dl, size * 0.92f, x1 - u * (4.6f + skin::kSwitchWide), mid, yes ? skin::kFigure : skin::kDim, it.value);
+            if (hit) {
+                sel = i;
+                Step(it, 1);
             }
-            if (hover && clicked) {
+            continue;
+        }
+        float vs = skin::Fit(size, room, it.value), vx = right - skin::Width(vs, it.value);
+        if (setting && setting->level) {  // a level: the options screen's row of lamps before the number
+            auto [level, made] = m.knobs.try_emplace(it.label, setting->level());
+            level->second = skin::Ease(level->second, setting->level(), 18);
+            vx = right - skin::Width(size, "300%");
+            skin::Lamps(dl, vx - u * 1.4f, mid, level->second, u);
+            skin::TextRight(dl, vs, right, mid, skin::kFigure, it.value);
+            vx -= u * 1.4f + skin::Lamps(nullptr, 0, 0, 0, u);
+        } else if (on) {
+            skin::TextGlow(dl, vs, vx, mid, Rgb(255, 214, 122), Rgb(255, 120, 10), it.value);
+        } else {
+            skin::Text(dl, vs, vx, mid, skin::kFigure, it.value);
+        }
+        // an arrow each side of the selected one's value; an action has the one
+        if (on) skin::Arrow(dl, x1 - u * 3.9f, mid, u * 2.0f, 1);
+        if (it.kind == Kind::Setting) {
+            if (on) skin::Arrow(dl, vx - u * 1.7f, mid, u * 2.0f, -1);
+            if (hit) {
                 sel = i;
                 Step(it, mouse.x < vx - u * 0.6f && mouse.x > vx - u * 6 ? -1 : 1);
             }
-        } else {
-            if (on) Flag(dl, x1 - u * 4.2f, y + (rh - size * 0.78f) / 2, size * 0.78f, 1, kRedFlag);
-            if (hover && clicked) {
-                sel = i;
-                Accept(it);
-            }
+        } else if (hit) {
+            sel = i;
+            Accept(it);
         }
     }
-    std::string footer = Footer(n ? &items[size_t(std::clamp(sel, 0, n - 1))] : nullptr);
-    float fs = Fit(u * 2.2f, bx1 - bx0 - u * 4, footer, Face::Text);
-    Centred(dl, fs, bx0, (by0 + by1 - fs) / 2, bx1 - bx0, kCream, footer, Face::Text, Rgb(0, 0, 0, 160));
-    // more above or below: green arrows, as the title menu's
-    float ax = px + pw / 2;
-    if (top > 0) dl->AddTriangleFilled(ImVec2(ax - u * 1.4f, ly0 - u * 0.2f), ImVec2(ax + u * 1.4f, ly0 - u * 0.2f), ImVec2(ax, ly0 - u * 1.5f), kGreen);
-    if (top + fit < n) dl->AddTriangleFilled(ImVec2(ax - u * 1.4f, ly1 - u * 1.3f), ImVec2(ax + u * 1.4f, ly1 - u * 1.3f), ImVec2(ax, ly1), kGreen);
+    skin::FadeFrom(dl, page_from, m.page, 0);
 
-    // the question an action asks first, on a circuit board
-    if (asking && g_confirm.open) {
-        dl->AddRectFilled(ImVec2(px, py), ImVec2(px + pw, py + ph), Rgb(0, 0, 0, 160));
-        DrawConfirm(dl, W, H, u, pw, acts);
-    }
-}
+    std::vector<skin::Prompt> prompts = Footer(n ? &items[size_t(std::clamp(sel, 0, n - 1))] : nullptr);
+    skin::Prompts(dl, p.x0 + u * 46.4f, foot, u * 80, u * 1.95f, prompts.data(), int(prompts.size()), g_controller_last);
+    // the gauge where the pipe bends, a mark for each page
+    skin::Settle(m.needle, pages > 1 ? float(g_page) / float(pages - 1) : 0.5f);
+    skin::Needle(dl, {p.x0 + u * 36.8f, p.y0 + u * 75.3f}, u * 4.7f, m.needle.at, u);
+    skin::FadeFrom(dl, all, m.open, (1 - m.open) * u * 1.5f);
 
-// the question on its circuit board, in the middle of the screen, pw wide at most: YES and NO, the lit one pressed by
-// A or Enter; the mouse lights the one it moves onto, and a click presses it
-void DrawConfirm(ImDrawList* dl, float W, float H, float u, float pw, Acts& acts) {
-    ImVec2 mouse = ImGui::GetIO().MousePos;
-    bool moved = ImGui::GetIO().MouseDelta.x != 0 || ImGui::GetIO().MouseDelta.y != 0;
-    {
-        float qs = u * 2.7f;
-        float cw = std::min(pw * 0.86f, std::max(u * 70.0f, Width(qs, g_confirm.text, Face::Text) + u * 12)), ch = u * 22.0f;
-        float cx = (W - cw) / 2, cy = (H - ch) / 2;
-        Board(dl, cx, cy, cx + cw, cy + ch, u);
-        float ts = Fit(qs, cw - u * 8, g_confirm.text, Face::Text);
-        Centred(dl, ts, cx, cy + u * 5.0f, cw, kCream, g_confirm.text, Face::Text, Rgb(0, 0, 0, 160));
-        float bw = u * 18.0f, bh = u * 5.2f, by = cy + ch - bh - u * 3.4f;
-        float yes_x = cx + cw / 2 - bw - u * 2, no_x = cx + cw / 2 + u * 2;
-        bool click = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
-        const float xs[2] = {yes_x, no_x};
-        const char* labels[2] = {"YES", "NO"};
-        for (int i = 0; i < 2; i++) {
-            bool over = Inside(mouse, xs[i], by, xs[i] + bw, by + bh);
-            if (over && (moved || click)) g_confirm.choice = i;
-            if (over && click) acts.accept = true;
-        }
-        for (int i = 0; i < 2; i++) {
-            bool lit = g_confirm.choice == i;
-            Tube(dl, xs[i], by, xs[i] + bw, by + bh, lit);
-            if (lit)
-                Centred(dl, u * 2.6f, xs[i], by + (bh - u * 2.6f) / 2, bw, kYellow, labels[i], Face::Label, kOutlineWarm);
-            else
-                Centred(dl, u * 2.6f, xs[i], by + (bh - u * 2.6f) / 2, bw, kTealText, labels[i]);
-        }
-    }
+    if (asking && g_confirm.open) DrawConfirm(dl, W, H, u, acts);  // the question an action asks first
 }
 
 // the controllers' buttons held now, by source, any of them
@@ -827,7 +728,10 @@ void QuickPad(int port, input::Pad& pad) {
         constexpr int kUsed = 12000;  // a stick pushed this far, or any button, and the controller plays
         bool used = g_sources[port] != 0 || std::abs(int(pad.lx)) > kUsed || std::abs(int(pad.ly)) > kUsed ||
                     std::abs(int(pad.rx)) > kUsed || std::abs(int(pad.ry)) > kUsed;
-        if (used) g_mouse_aim = false;
+        if (used) {
+            g_mouse_aim = false;
+            PadPlays();
+        }
     }
     // CONTROLS > BUTTONS: the controller's buttons as rebound; then controller 1 the keyboard and mouse's too
     RemapPad(pad);

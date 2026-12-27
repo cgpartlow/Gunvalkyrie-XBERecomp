@@ -1,6 +1,7 @@
-// The game: its files, or a disc image (.iso) with this executable's xbe on it, in assets, else where the settings'
-// game_path says, else where the player shows it (a file dialog, then kept in game_path). The xbe must be the one this
-// executable was recompiled from; another release's would run its own data under this code.
+// The game in its folder, assets unless the config's [xbe] path names another: its files, or a disc image (.iso) with
+// this executable's xbe on it, else where the settings' game_path says, else where the player shows it (a file
+// dialog, then kept in game_path). The xbe must be the one this executable was recompiled from; another release's would run
+// its own data under this code.
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -29,12 +30,12 @@ namespace {
 
 namespace fs = std::filesystem;
 
-// assets beside the exe or in any folder above it (the build output)
+// the game folder beside the exe or in any folder above it (the build output)
 fs::path FindAssets() {
     auto dir = ExeDir();
     std::error_code ec;
     for (int i = 0; i < 6; i++) {
-        if (fs::is_directory(dir / "assets", ec)) return dir / "assets";
+        if (fs::is_directory(dir / IMAGE_ASSETS, ec)) return dir / IMAGE_ASSETS;
         if (!dir.has_parent_path() || dir.parent_path() == dir) break;
         dir = dir.parent_path();
     }
@@ -131,9 +132,10 @@ struct Search {
     // no copy of this xbe anywhere: the other release, if the player will chance it
     bool Other() {
         if (other_name.empty()) return false;
-        std::wstring text = other_name.filename().wstring() +
-                            L" is a different release of the game than this build was made from, and will most likely "
-                            L"crash.\n\nStart it anyway?";
+        LOGW("game: %s is another release of the game", other_name.string().c_str());
+        std::wstring text = L"This is a different version of the game and will probably crash.\n\n";
+        if (kGame.release) text += L"You need the " + std::wstring(kGame.release) + L" version.\n\n";
+        text += L"Start it anyway?";
         if (MessageBoxW(nullptr, text.c_str(), kGame.short_title, MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) != IDYES)
             return false;
         game = std::move(other);
@@ -180,8 +182,7 @@ fs::path BrowseForGame() {
         std::wstring name = std::wstring(kGame.short_title) + L" (disc image or " + xbe + L")";
         COMDLG_FILTERSPEC types[] = {{name.c_str(), both.c_str()}, {L"All files", L"*.*"}};
         dialog->SetFileTypes(2, types);
-        std::wstring title = L"Where is " + std::wstring(kGame.short_title) + L"? Its disc image (.iso), or " + xbe +
-                             L" in the folder of its files";
+        std::wstring title = L"Choose your " + std::wstring(kGame.short_title) + L" .iso or " + xbe;
         dialog->SetTitle(title.c_str());
         DWORD options = 0;
         dialog->GetOptions(&options);
@@ -235,10 +236,7 @@ bool FindGame(GameFiles& game) {
         fs::create_directories(assets, ec);
     }
     for (;;) {
-        std::wstring text = std::wstring(kGame.short_title) + L" couldn't find the game.\n\n" + kGame.missing +
-                            L"\n\n" + assets.wstring() +
-                            L"\n\nOr choose Browse to show where the game is: its disc image (.iso), or " +
-                            fs::path(IMAGE_XBE).wstring() + L" in the folder of its files.";
+        std::wstring text = L"Couldn't find " + std::wstring(kGame.short_title) + L".\n\n" + kGame.missing + L"\n\n" + assets.wstring();
         int answer = AskWithButtons(text, L"&Browse...", L"&Try Again", L"E&xit");
         if (answer == IDNO) {
             if (search.Place(FindAssets().empty() ? assets : FindAssets())) return true;
@@ -261,8 +259,8 @@ bool FindGame(GameFiles& game) {
             Save();
             return true;
         }
-        std::wstring none = L"The game isn't at " + place.wstring() + L": no disc image (.iso) with " +
-                            fs::path(IMAGE_XBE).wstring() + L" on it, nor " + fs::path(IMAGE_XBE).wstring() + L".";
+        LOGW("game: none at %s", place.string().c_str());
+        std::wstring none = L"The game wasn't found there. Choose an .iso or " + fs::path(IMAGE_XBE).wstring() + L".";
         MessageBoxW(nullptr, none.c_str(), kGame.short_title, MB_ICONERROR);
     }
 }

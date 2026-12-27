@@ -574,7 +574,8 @@ KERNEL_EXPORT(226, NtSetInformationFile, 5) {
             std::string target = ReadAnsiString(in + 8);
             std::string host = ResolvePath(target, root);
             if (host.empty()) return kObjectPathNotFound;
-            fs::rename(f->host, host, ec);
+            std::lock_guard<std::mutex> lock(f->io);
+            fs::rename(f->host, host, ec);  // our handles share deleting, so an open file can be renamed
             if (ec) {
                 LOGE("NtSetInformationFile: cannot rename %s to %s: %s", f->host.string().c_str(), host.c_str(), ec.message().c_str());
                 return kAccessDenied;

@@ -24,22 +24,36 @@ Lookup SearchLookup();
 const char* ModeName(uint32_t mode);
 }  // namespace aa
 
+// what PostAA needs of the Direct3D 12 renderer
+class PassContext {
+public:
+    virtual ID3D12Device* Device() = 0;
+    virtual ID3D12GraphicsCommandList* List() = 0;
+    virtual void Transition(ID3D12Resource* r, D3D12_RESOURCE_STATES& cur, D3D12_RESOURCE_STATES want) = 0;
+    virtual void Release(Microsoft::WRL::ComPtr<ID3D12Resource> r) = 0;  // once the GPU is past this frame
+    // a full screen pass: hlsl holds vs and entry, src is t0 to t2, p is b1, blend >= 0 blends by that factor; false
+    // when its pipeline could not be made, and nothing was drawn
+    virtual bool Pass(const char* hlsl, const char* entry, DXGI_FORMAT rtv, D3D12_CPU_DESCRIPTOR_HANDLE rh, uint32_t w,
+                      uint32_t h, ID3D12Resource* const src[3], const DXGI_FORMAT fmt[3], const float p[8],
+                      float blend) = 0;
+};
+
 class PostAA {
 public:
     // src (w x h, a shader resource) anti-aliased into a texture of the same size kept here, which is returned as a
     // shader resource with its format in fmt; src itself when the mode is off or its passes could not be made
-    ID3D12Resource* Apply(Context& c, ID3D12Resource* src, DXGI_FORMAT& fmt, uint32_t w, uint32_t h, uint32_t mode);
+    ID3D12Resource* Apply(PassContext& c, ID3D12Resource* src, DXGI_FORMAT& fmt, uint32_t w, uint32_t h, uint32_t mode);
 
 private:
     struct Image {
         Microsoft::WRL::ComPtr<ID3D12Resource> res;
         D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON;
     };
-    bool EnsureTargets(Context& c, uint32_t w, uint32_t h);
-    bool EnsureLookups(Context& c);
+    bool EnsureTargets(PassContext& c, uint32_t w, uint32_t h);
+    bool EnsureLookups(PassContext& c);
     D3D12_CPU_DESCRIPTOR_HANDLE Rtv(uint32_t i) const;
-    ID3D12Resource* Fxaa(Context& c, ID3D12Resource* src, DXGI_FORMAT fmt, uint32_t w, uint32_t h);
-    ID3D12Resource* Smaa(Context& c, ID3D12Resource* src, DXGI_FORMAT fmt, uint32_t w, uint32_t h);
+    ID3D12Resource* Fxaa(PassContext& c, ID3D12Resource* src, DXGI_FORMAT fmt, uint32_t w, uint32_t h);
+    ID3D12Resource* Smaa(PassContext& c, ID3D12Resource* src, DXGI_FORMAT fmt, uint32_t w, uint32_t h);
 
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> rtv_heap_;  // views of edges_, weights_ and out_, in that order
     uint32_t rtv_inc_ = 0;

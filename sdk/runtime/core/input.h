@@ -12,6 +12,7 @@ struct Pad {
 };
 
 void Init();  // window thread, before boot; the game code window starts it earlier
+bool AnyController();  // one is connected
 uint16_t HeldOnAnyController();  // face buttons as XINPUT_GAMEPAD_A/B/X/Y masks, GameInfo::pad left out
 // the controller on that port, then GameInfo::pad. A peek only asks whether the port has a controller (the ports'
 // watcher, XInputGetCapabilities, XInputPoll): GameInfo::pad still runs, with Peeking() true, and should only say

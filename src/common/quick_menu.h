@@ -18,6 +18,9 @@ struct QuickRow {
     void (*step)(int dir);
     const char* confirm = nullptr;
     void (*run)() = nullptr;
+    bool (*shown)() = nullptr;  // on the page only while this says so
+    bool toggle = false;           // its values are ON and OFF alone: drawn as a switch
+    float (*level)() = nullptr;    // how far up its range it is, 0 to 1: drawn as a row of lamps too
 };
 // a page of settings, or the keyboard's and mouse's keys (pc_controls.h), or the controller's buttons
 enum class PageKind { Settings, Keys, Buttons };

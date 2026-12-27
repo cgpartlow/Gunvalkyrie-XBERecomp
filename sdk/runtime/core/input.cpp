@@ -122,6 +122,8 @@ Pad Poll(int port, bool peek) {
     return p;
 }
 
+bool AnyController() { return SDL_HasGamepad(); }
+
 uint16_t HeldOnAnyController() {
     constexpr std::pair<SDL_GamepadButton, uint16_t> kFaceButtons[] = {
         {SDL_GAMEPAD_BUTTON_SOUTH, 0x1000}, {SDL_GAMEPAD_BUTTON_EAST, 0x2000},

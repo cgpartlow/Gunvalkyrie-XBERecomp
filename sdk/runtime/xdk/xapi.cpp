@@ -14,6 +14,10 @@
 #define SYM_XInputPoll FFFFFC01
 #define HAS_XInputPoll 0
 #endif
+#ifndef SYM_XMountSecondaryUtilityDrive
+#define SYM_XMountSecondaryUtilityDrive FFFFFC02
+#define HAS_XMountSecondaryUtilityDrive 0
+#endif
 
 using namespace kernel;
 
@@ -54,6 +58,11 @@ std::unordered_map<uint32_t, Handle> g_handles;
 
 HLE_STDCALL(XMountUtilityDrive, 1) {
     CreateSymbolicLink("\\??\\Z:", "\\Device\\Harddisk0\\Partition5");
+    return 1;
+}
+// another of the three cache partitions; the library picks one by the disk's partition table
+HLE_STDCALL(XMountSecondaryUtilityDrive, 0) {
+    CreateSymbolicLink("\\??\\N:", "\\Device\\Harddisk0\\Partition4");
     return 1;
 }
 

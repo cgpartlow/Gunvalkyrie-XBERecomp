@@ -37,3 +37,6 @@ endif()
 
 # target name = GAME_EXE in build.bat, xbe = GAME_XBE
 add_xbe_image(Gunvalkyrie default.xbe game.toml ${GAME_PARTITIONS} game)
+
+# the renderers' test (tests\run.bat), built only when asked for
+add_subdirectory(tests)

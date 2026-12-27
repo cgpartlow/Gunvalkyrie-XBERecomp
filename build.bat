@@ -63,6 +63,8 @@ echo   %GAME_TITLE% built.
 echo   out\build\release\%GAME_EXE%.exe
 echo.
 if defined CI exit /b 0
+rem release.bat goes on to pack it
+if defined RELEASING exit /b 0
 choice /c YN /n /m "  Play now? [Y/N] "
 if not errorlevel 2 (start "" /d "%OUT%" "%OUT%\%GAME_EXE%.exe") else (pause)
 exit /b 0

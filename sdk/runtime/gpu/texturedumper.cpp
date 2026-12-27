@@ -614,7 +614,7 @@ bool DecodeBgra(const TextureDesc& d, const uint8_t* guest, const uint32_t* pale
 bool WritePngFile(const std::filesystem::path& path, uint32_t width, uint32_t height, const std::vector<uint8_t>& bgra) {
     if (bgra.size() < size_t(width) * height * 4) return false;
     std::error_code ec;
-    fs::remove(path, ec);  // WritePng keeps a file that is there
+    if (!fs::remove(path, ec) && ec) return false;  // WritePng keeps a file that is there: one in use, or read only
     Image img{DXGI_FORMAT_B8G8R8A8_UNORM, width, height, {Level{bgra, width * 4}}};
     WritePng(path, img);
     return fs::exists(path, ec);
@@ -648,7 +648,7 @@ void Dump(uint64_t key, const TextureDesc& d, const uint8_t* guest, const uint32
 
 Lookup Take(uint64_t key, Image& out) {
     auto file = g.files.find(key);
-    if (!g.set.replacing || file == g.files.end()) return Lookup::None;
+    if (!Replacing() || file == g.files.end()) return Lookup::None;  // either pack: files has the ones that are on
     uint32_t revision = 0;
     {
         std::lock_guard l(g.lock);

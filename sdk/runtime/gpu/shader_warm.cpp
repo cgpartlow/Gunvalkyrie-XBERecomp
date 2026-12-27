@@ -12,6 +12,7 @@
 #include <d3dcompiler.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -200,6 +201,44 @@ void Release(uint64_t hash) {
     g_flight_done.notify_all();
 }
 
+namespace {
+
+// a compile takes tens of milliseconds, and a scene's first frame can bring ten new shaders: one compiled before, in an
+// earlier run or by the background compiles, is read from the cache
+template <typename Compile>
+ComPtr<ID3DBlob> Cached(const std::string& src, const std::string& entry, const std::string& profile, Compile compile) {
+    uint64_t check = 0;
+    uint64_t hash = ShaderHash(src, entry.c_str(), profile.c_str(), check);
+    ComPtr<ID3DBlob> code;
+    if (LoadCached(hash, check, src.size(), code)) return code;
+    // a background compile of this very shader is under way: wait for it rather than compile it a second time
+    while (!Claim(hash))
+        if (LoadCached(hash, check, src.size(), code)) return code;
+    code = compile();
+    if (code) StoreCached(hash, check, src.size(), code.Get());
+    Release(hash);
+    return code;
+}
+
+}  // namespace
+
+ComPtr<ID3DBlob> CachedDxbc(const std::string& src, const std::string& entry, const std::string& profile,
+                            std::string& errors) {
+    return Cached(src, entry, profile, [&]() -> ComPtr<ID3DBlob> {
+        ComPtr<ID3DBlob> code, err;
+        HRESULT hr = D3DCompile(src.data(), src.size(), nullptr, nullptr, nullptr, entry.c_str(), profile.c_str(),
+                                kCompileFlags, 0, &code, &err);
+        if (SUCCEEDED(hr)) return code;
+        if (err) errors = static_cast<const char*>(err->GetBufferPointer());
+        return nullptr;
+    });
+}
+
+ComPtr<ID3DBlob> CachedSpirv(const std::string& src, const std::string& entry, const std::string& profile,
+                             std::string& errors) {
+    return Cached(src, entry, profile, [&] { return CompileSpirv(src, entry, profile, errors); });
+}
+
 // ---- the list: shaders.list, a header and a record per shader ----
 
 namespace {
@@ -249,6 +288,10 @@ std::atomic<uint32_t> g_batch_new{0};
 
 fs::path ListPath() { return app::ExeDir() / "shaders.list"; }
 fs::path ExtraListDir() { return app::ExeDir() / "shader_lists"; }
+fs::path PipelineListDir() { return app::ExeDir() / "pipeline_lists"; }
+// the folders other PCs' lists are dropped in: shader lists in shader_lists\, pipeline lists in pipeline_lists\, each
+// read from either (told apart by FileMagic), so one dropped in the other folder still counts
+std::vector<fs::path> ListDirs() { return {ExtraListDir(), PipelineListDir()}; }
 constexpr uint32_t kPipelinesMagic = 0x324C5058;  // pipelines.list's, "XPL2" (its shaders by recipe)
 
 // ---- recipes: a shader by what it is generated from, a name that outlives the generated source ----
@@ -259,9 +302,51 @@ std::mutex g_current_lock;
 std::unordered_map<uint64_t, uint64_t> g_current;
 std::atomic<uint32_t> g_resolved{0};  // g_current's entries, so a pipeline waiting for its shaders tries again
 
+// PixelKey's sizes before upstream's variant and cutout were added at its end (December 2026). A recipe whose last
+// fields are 0 is named as it was before them, so a list from then still names the same shaders, and pipelines.list too
+constexpr uint32_t kPixelKeyBefore = uint32_t(offsetof(PixelKey, variant));  // the lists of 0.9.9 and earlier
+constexpr uint32_t kPixelKeyNoCutout = uint32_t(offsetof(PixelKey, cutout));
+static_assert(kPixelKeyNoCutout == kPixelKeyBefore + sizeof(uint32_t) &&
+                  sizeof(PixelKey) == kPixelKeyNoCutout + sizeof(uint32_t),
+              "PixelKey grew again: name the new fields");
+// FixedKey's before upstream put screen in the middle of it (December 2026), the same way: a key whose screen is 0 is
+// named by the fields it had, without the gap
+constexpr size_t kFixedScreen = offsetof(FixedKey, screen);
+constexpr uint32_t kFixedKeyBefore = uint32_t(sizeof(FixedKey) - sizeof(uint32_t));
+static_assert(offsetof(FixedKey, tex) == kFixedScreen + sizeof(uint32_t) &&
+                  sizeof(FixedKey) == offsetof(FixedKey, tex) + sizeof(FixedKey::tex),
+              "FixedKey grew again: name the new fields");
+using OldFixedKey = std::array<uint8_t, kFixedKeyBefore>;
+
+OldFixedKey WithoutScreen(const FixedKey& key) {
+    OldFixedKey old;
+    const uint8_t* bytes = reinterpret_cast<const uint8_t*>(&key);
+    std::memcpy(old.data(), bytes, kFixedScreen);
+    std::memcpy(old.data() + kFixedScreen, bytes + offsetof(FixedKey, tex), sizeof(FixedKey::tex));
+    return old;
+}
+
+FixedKey WithScreen(const OldFixedKey& old) {
+    FixedKey key;
+    uint8_t* bytes = reinterpret_cast<uint8_t*>(&key);
+    std::memcpy(bytes, old.data(), kFixedScreen);
+    std::memcpy(bytes + offsetof(FixedKey, tex), old.data() + kFixedScreen, sizeof(FixedKey::tex));
+    return key;
+}
+
 uint64_t RecipeName(Record r, const void* key) {
     r.shader = 0;  // the cache name it had is no part of it
     r.reserved = 0;
+    if (r.kind == kPixel && r.key_size == sizeof(PixelKey)) {
+        const PixelKey& k = *static_cast<const PixelKey*>(key);
+        if (!k.cutout) r.key_size = uint16_t(k.variant ? kPixelKeyNoCutout : kPixelKeyBefore);
+    }
+    OldFixedKey fixed;
+    if (r.kind == kFixed && r.key_size == sizeof(FixedKey) && !static_cast<const FixedKey*>(key)->screen) {
+        fixed = WithoutScreen(*static_cast<const FixedKey*>(key));
+        key = fixed.data();
+        r.key_size = kFixedKeyBefore;
+    }
     uint64_t h = Hash(&r, sizeof r);
     return r.key_size ? Hash(key, r.key_size, h) : h;
 }
@@ -275,8 +360,8 @@ void Resolved(uint64_t recipe, uint64_t shader) {
     }
 }
 
-// a file's first four bytes: shader_lists\ holds shader lists and pipeline lists, told apart by them, whatever a
-// copied list was renamed to
+// a file's first four bytes: shader lists and pipeline lists told apart by them, whatever folder a copied list went
+// into and whatever it was renamed to
 uint32_t FileMagic(const fs::path& path) {
     uint32_t magic = 0;
     if (FILE* f = _wfopen(path.c_str(), L"rb")) {
@@ -296,12 +381,27 @@ uint64_t ProgramHash(const std::vector<uint32_t>& program) { return Hash(program
 constexpr uint32_t kProgramsMagic = 0x31505358;
 fs::path ProgramsPath() { return app::ExeDir() / "shader_cache" / "programs.dat"; }
 
+// a file records are added to, cut back to its last whole one (whole bytes): a record half written when the game was
+// closed, or damaged, ends every read there, and the ones added after it would never be read, so each start would add
+// them again
+void CutBack(const fs::path& path, uint64_t whole) {
+    std::error_code ec;
+    uint64_t bytes = fs::file_size(path, ec);
+    if (ec || bytes <= whole) return;
+    fs::resize_file(path, whole, ec);
+    std::string name = path.filename().string();
+    if (ec) LOGW("shaders: %s is damaged and could not be repaired: %s", name.c_str(), ec.message().c_str());
+    else LOGR("shaders: %s was damaged, its last %llu bytes left out", name.c_str(), (unsigned long long)(bytes - whole));
+}
+
 // under g_lock
 void ReadPrograms() {
     FILE* f = _wfopen(ProgramsPath().c_str(), L"rb");
     if (!f) return;
     uint32_t magic = 0;
+    uint64_t whole = 0;  // nothing of a file that is something else
     if (std::fread(&magic, 4, 1, f) == 1 && magic == kProgramsMagic) {
+        whole = 4;
         for (;;) {
             uint64_t hash = 0;
             uint32_t tokens = 0;
@@ -309,10 +409,12 @@ void ReadPrograms() {
                 break;
             std::vector<uint32_t> code(tokens);
             if (std::fread(code.data(), 4, tokens, f) != tokens) break;  // cut short: the rest is lost
+            whole += 12 + uint64_t(tokens) * 4;
             if (ProgramHash(code) == hash) g_program_code.emplace(hash, std::move(code));
         }
     }
     std::fclose(f);
+    CutBack(ProgramsPath(), whole);
 }
 
 // under g_lock
@@ -470,19 +572,45 @@ void Queue(Job j) {
 
 // one list's recipes, those not seen yet queued (a program's waiting for it); extra: another PC's list, its new
 // recipes added to this one's. False when the file is another version's
-bool ReadOneList(const fs::path& path, bool extra, uint32_t& pixel, uint32_t& fixed, uint32_t& program) {
+// grown: a list from before a key's last new field (kPixelKeyBefore, kPixelKeyNoCutout, kFixedKeyBefore), its keys read
+// with that field 0 into grown_jobs, for ReadList to write the list again in this runtime's form
+// whole: the bytes up to the last whole recipe, less than the file's when it is cut short or damaged
+bool ReadOneList(const fs::path& path, bool extra, uint32_t& pixel, uint32_t& fixed, uint32_t& program,
+                 std::vector<std::pair<Record, std::vector<uint8_t>>>* grown_jobs = nullptr, bool* grown = nullptr,
+                 uint64_t* whole = nullptr) {
     FILE* f = _wfopen(path.c_str(), L"rb");
     if (!f) return true;
     ListHeader h{};
-    bool fits = std::fread(&h, sizeof h, 1, f) == 1 && h.magic == kListMagic && h.pixel_key_size == sizeof(PixelKey) &&
-                h.fixed_key_size == sizeof(FixedKey) && h.record_size == sizeof(Record);
+    bool read = std::fread(&h, sizeof h, 1, f) == 1 && h.magic == kListMagic && h.record_size == sizeof(Record);
+    bool old_pixel = h.pixel_key_size == kPixelKeyBefore || h.pixel_key_size == kPixelKeyNoCutout;
+    bool old_fixed = h.fixed_key_size == kFixedKeyBefore;
+    bool fits = read && (h.pixel_key_size == sizeof(PixelKey) || old_pixel) &&
+                (h.fixed_key_size == sizeof(FixedKey) || old_fixed);
+    bool old = fits && (old_pixel || old_fixed);
+    if (grown) *grown = old;
+    std::unordered_set<uint64_t> kept;
+    if (whole) *whole = sizeof h;
     while (fits) {
         Job j;
         if (std::fread(&j.r, sizeof j.r, 1, f) != 1) break;
-        size_t want = j.r.kind == kPixel ? sizeof(PixelKey) : j.r.kind == kFixed ? sizeof(FixedKey) : 0;
+        size_t want = j.r.kind == kPixel ? h.pixel_key_size : j.r.kind == kFixed ? h.fixed_key_size : 0;
         if (j.r.kind < kPixel || j.r.kind > kFixed || j.r.key_size != want) break;  // cut short or damaged: stop here
         void* key = j.r.kind == kPixel ? static_cast<void*>(&j.pixel) : static_cast<void*>(&j.fixed);
-        if (want && std::fread(key, 1, want, f) != want) break;
+        if (j.r.kind == kFixed && old_fixed) {
+            OldFixedKey before;
+            if (std::fread(before.data(), 1, want, f) != want) break;
+            j.fixed = WithScreen(before);
+        } else if (want && std::fread(key, 1, want, f) != want) {
+            break;
+        }
+        if (whole) *whole += sizeof j.r + want;
+        // an old key's new fields stay 0
+        if (want) j.r.key_size = uint16_t(j.r.kind == kPixel ? sizeof(PixelKey) : sizeof(FixedKey));
+        // once each: older versions listed a recipe again whenever its shader was generated differently
+        if (old && grown_jobs && kept.insert(RecipeName(j.r, key)).second) {
+            const uint8_t* bytes = static_cast<const uint8_t*>(key);
+            grown_jobs->push_back({j.r, std::vector<uint8_t>(bytes, bytes + j.r.key_size)});
+        }
         if (!g_known.insert(RecipeName(j.r, key)).second) continue;
         if (extra) Append(j.r, key);
         if (j.r.kind == kProgram) {
@@ -499,7 +627,19 @@ bool ReadOneList(const fs::path& path, bool extra, uint32_t& pixel, uint32_t& fi
 
 void ReadList() {
     uint32_t pixel = 0, fixed = 0, program = 0;
-    if (!ReadOneList(ListPath(), false, pixel, fixed, program)) {
+    std::vector<std::pair<Record, std::vector<uint8_t>>> grown_jobs;
+    bool grown = false;
+    uint64_t whole = 0;
+    bool fits = ReadOneList(ListPath(), false, pixel, fixed, program, &grown_jobs, &grown, &whole);
+    if (fits && !grown) CutBack(ListPath(), whole);
+    if (fits && grown) {
+        // written again with this runtime's keys, every recipe keeping its name (RecipeName)
+        std::error_code ec;
+        fs::remove(ListPath(), ec);
+        for (const auto& [r, key] : grown_jobs) Append(r, key.data());
+        LOGR("shaders: shaders.list from an earlier version, written again with %zu recipes", grown_jobs.size());
+    }
+    if (!fits) {
         // another runtime's list: its keys no longer mean what they did, a new list starts
         std::error_code ec;
         fs::rename(ListPath(), fs::path(ListPath()) += L".old", ec);
@@ -512,17 +652,22 @@ void ReadList() {
     // other PCs' lists: what they have that this one lacks joins it (they stay where they are; read again, they add
     // nothing new)
     std::error_code ec;
-    fs::create_directories(ExtraListDir(), ec);
-    for (const auto& entry : fs::directory_iterator(ExtraListDir(), ec)) {
-        if (!entry.is_regular_file(ec) || entry.path().extension() != L".list") continue;
-        if (FileMagic(entry.path()) == kPipelinesMagic) continue;  // another PC's pipelines.list (ListedPipelines)
-        uint32_t p = 0, x = 0, v = 0;
-        bool ok = ReadOneList(entry.path(), true, p, x, v);
-        std::string name = entry.path().filename().string();
-        if (!ok) LOGR("shaders: shader_lists\\%s is from another version of the runtime, left out", name.c_str());
-        else if (p + x + v)
-            LOGR("shaders: shader_lists\\%s added %u pixel, %u fixed function and %u vertex program shaders",
-                 name.c_str(), p, x, v);
+    for (const fs::path& dir : ListDirs()) {
+        fs::create_directories(dir, ec);
+        std::string folder = dir.filename().string();
+        for (const auto& entry : fs::directory_iterator(dir, ec)) {
+            if (!entry.is_regular_file(ec) || entry.path().extension() != L".list") continue;
+            if (FileMagic(entry.path()) == kPipelinesMagic) continue;  // another PC's pipelines.list (ListedPipelines)
+            uint32_t p = 0, x = 0, v = 0;
+            bool ok = ReadOneList(entry.path(), true, p, x, v);
+            std::string name = entry.path().filename().string();
+            if (!ok) {
+                LOGR("shaders: %s\\%s is from another version of the runtime, left out", folder.c_str(), name.c_str());
+            } else if (p + x + v) {
+                LOGR("shaders: %s\\%s added %u pixel, %u fixed function and %u vertex program shaders", folder.c_str(),
+                     name.c_str(), p, x, v);
+            }
+        }
     }
 }
 
@@ -570,14 +715,20 @@ std::vector<std::vector<uint8_t>> g_pipe_early;  // made before the list was rea
 std::atomic<uint32_t> g_pipe_total{0}, g_pipe_done{0}, g_pipe_slow{0};
 fs::path PipelinesPath() { return app::ExeDir() / "pipelines.list"; }
 
-// one file's keys of size bytes; false for another version's (the key size differs)
-bool ReadPipelines(const fs::path& path, uint32_t size, std::vector<std::vector<uint8_t>>& keys) {
+// one file's keys of size bytes; false for another version's (the key size differs). A list of keys of grown_from
+// bytes, the key's size before fields were added at its end, is read with those fields 0 (grown set)
+bool ReadPipelines(const fs::path& path, uint32_t size, uint32_t grown_from, std::vector<std::vector<uint8_t>>& keys,
+                   bool* grown = nullptr) {
     FILE* f = _wfopen(path.c_str(), L"rb");
     if (!f) return true;
     uint32_t h[2] = {};
-    bool fits = std::fread(h, sizeof h, 1, f) == 1 && h[0] == kPipelinesMagic && h[1] == size;
+    bool read = std::fread(h, sizeof h, 1, f) == 1 && h[0] == kPipelinesMagic;
+    bool old = read && grown_from && grown_from < size && h[1] == grown_from;
+    bool fits = read && (h[1] == size || old);
+    if (grown) *grown = old;
+    uint32_t each = old ? grown_from : size;
     std::vector<uint8_t> key(size);
-    while (fits && std::fread(key.data(), 1, size, f) == size) keys.push_back(key);
+    while (fits && std::fread(key.data(), 1, each, f) == each) keys.push_back(key);
     std::fclose(f);
     return fits;
 }
@@ -595,11 +746,20 @@ void AppendPipeline(const void* key, uint32_t size) {
 }
 }  // namespace
 
-std::vector<std::vector<uint8_t>> ListedPipelines(uint32_t size) {
+std::vector<std::vector<uint8_t>> ListedPipelines(uint32_t size, uint32_t grown_from) {
     std::lock_guard<std::mutex> l(g_pipe_lock);
     g_pipe_size = size;
     std::vector<std::vector<uint8_t>> keys;
-    if (!ReadPipelines(PipelinesPath(), size, keys)) {
+    bool grown = false;
+    bool fits = ReadPipelines(PipelinesPath(), size, grown_from, keys, &grown);
+    if (fits && grown) {
+        // written again at this runtime's key size, the new fields 0
+        std::error_code ec;
+        fs::remove(PipelinesPath(), ec);
+        for (const auto& k : keys) AppendPipeline(k.data(), size);
+        LOGR("pipelines: pipelines.list from a smaller key, written again with %zu keys", keys.size());
+    }
+    if (!fits) {
         std::error_code ec;
         fs::rename(PipelinesPath(), fs::path(PipelinesPath()) += L".old", ec);
         LOGR("pipelines: pipelines.list is from another version of the runtime, a new one starts");
@@ -615,25 +775,30 @@ std::vector<std::vector<uint8_t>> ListedPipelines(uint32_t size) {
     }
     for (const auto& k : keys) g_pipes.insert(Hash(k.data(), k.size()));
     uint32_t own = uint32_t(keys.size());
-    // other PCs' lists: what this one lacks joins it
-    for (const auto& entry : fs::directory_iterator(ExtraListDir(), ec)) {
-        auto ext = entry.path().extension();
-        if (!entry.is_regular_file(ec) || (ext != L".list" && ext != L".pipelines")) continue;
-        if (FileMagic(entry.path()) != kPipelinesMagic) continue;  // a shader list
-        std::vector<std::vector<uint8_t>> more;
-        std::string name = entry.path().filename().string();
-        if (!ReadPipelines(entry.path(), size, more)) {
-            LOGR("pipelines: shader_lists\\%s is from another version of the runtime, left out", name.c_str());
-            continue;
+    // other PCs' lists, in pipeline_lists\ (or shader_lists\ as before): what this one lacks joins it
+    for (const fs::path& dir : ListDirs()) {
+        fs::create_directories(dir, ec);
+        std::string folder = dir.filename().string();
+        for (const auto& entry : fs::directory_iterator(dir, ec)) {
+            auto ext = entry.path().extension();
+            if (!entry.is_regular_file(ec) || (ext != L".list" && ext != L".pipelines")) continue;
+            if (FileMagic(entry.path()) != kPipelinesMagic) continue;  // a shader list
+            std::vector<std::vector<uint8_t>> more;
+            std::string name = entry.path().filename().string();
+            if (!ReadPipelines(entry.path(), size, grown_from, more)) {
+                LOGR("pipelines: %s\\%s is from another version of the runtime, left out", folder.c_str(),
+                     name.c_str());
+                continue;
+            }
+            uint32_t added = 0;
+            for (auto& k : more) {
+                if (!g_pipes.insert(Hash(k.data(), k.size())).second) continue;
+                AppendPipeline(k.data(), size);
+                keys.push_back(std::move(k));
+                added++;
+            }
+            if (added) LOGR("pipelines: %s\\%s added %u pipelines", folder.c_str(), name.c_str(), added);
         }
-        uint32_t added = 0;
-        for (auto& k : more) {
-            if (!g_pipes.insert(Hash(k.data(), k.size())).second) continue;
-            AppendPipeline(k.data(), size);
-            keys.push_back(std::move(k));
-            added++;
-        }
-        if (added) LOGR("pipelines: shader_lists\\%s added %u pipelines", name.c_str(), added);
     }
     for (auto& k : g_pipe_early)
         if (k.size() == size && g_pipes.insert(Hash(k.data(), k.size())).second) AppendPipeline(k.data(), size);

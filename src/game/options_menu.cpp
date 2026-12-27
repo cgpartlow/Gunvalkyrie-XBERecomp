@@ -30,6 +30,8 @@
 #include "xdk/hle.h"
 
 namespace gv {
+bool MenuClick();  // menu_mouse.cpp
+
 namespace {
 
 constexpr uint32_t kSpriteLayer = 0x233D5C;  // the 2D sprite layer's pointer
@@ -58,35 +60,51 @@ constexpr Row kDefault{16, 56, 283}, kVibration{40, 0, 97};
 struct Piece {
     const Row* row;
     int x0, x1, r0, r1;  // columns of the lit texture, rows of the letter's 24
+    int dx = 0, dy = 0;  // drawn this far from there, dx from the letter's left
 };
 struct Letter {
-    Piece parts[2];
+    Piece parts[4];  // the first as wide as the letter
     int count;
 };
+// P: R's top, its last row without the start of the leg, which takes the glow beside F's stem; F's bottom
+constexpr Letter kP = {{{&kVibration, 150, 162, 0, 11},
+                         {&kVibration, 150, 159, 11, 12},
+                         {&kDefault, 263, 266, 12, 13, 9, -1},
+                         {&kDefault, 254, 266, 12, 24}},
+                        4};
 constexpr Letter kLabel[] = {
-    {{{&kVibration, 150, 162, 0, 12}, {&kDefault, 254, 266, 12, 24}}, 2},  // P: R's top, F's bottom
+    kP,
     {{{&kDefault, 129, 140, 0, 24}}, 1},                                     // C
     {{{&kDefault, 152, 160, 0, 24}}, 1},                                     // the space between BACK and TO
     {{{&kDefault, 379, 392, 0, 24}}, 1},                                     // G
     {{{&kVibration, 150, 163, 0, 24}}, 1},                                   // R
     {{{&kDefault, 118, 129, 0, 24}}, 1},                                     // A
-    {{{&kVibration, 150, 162, 0, 12}, {&kDefault, 254, 266, 12, 24}}, 2},  // P
+    kP,
     {{{&kDefault, 202, 216, 0, 24}}, 1},                                     // H
     {{{&kDefault, 358, 366, 0, 24}}, 1},                                     // I
     {{{&kDefault, 129, 140, 0, 24}}, 1},                                     // C
     {{{&kDefault, 313, 325, 0, 24}}, 1},                                     // S
 };
-constexpr int kPieces = 13;  // parts in kLabel
+constexpr int kPieces = [] {  // parts in kLabel
+    int n = 0;
+    for (const Letter& l : kLabel) n += l.count;
+    return n;
+}();
 
 constexpr char kHelp[] = "Open the PC settings: display,\rgraphics, sound and controls.";
 
-// guest memory: the sheet (the tube, then each piece unlit, then each lit), the rect lists, the position, the text
+// The upscaled UI has the unlit label whole, in a part of the picture the game draws nothing from (common/ui_words.cpp's
+// kGrounds): laid over the pieces, whose glow is cut off at their sides. The game's own picture is empty there
+constexpr int kWholeX = 8, kWholeY = 484, kWholeW = 152, kWholeLeft = 14;  // the first piece is this far into it
+
+// guest memory: the sheet (the tube, then each piece unlit, then each lit, then the whole label), the rect lists, the
+// position, the text
 struct Guest {
     uint32_t sheet = 0, list = 0, pos = 0, help = 0;
     uint32_t textures[2] = {};
 };
 Guest g;
-constexpr int kSprites = 1 + 2 * kPieces;
+constexpr int kSprites = 2 + 2 * kPieces;
 
 void Def(uint32_t at, uint32_t texture, int x0, int y0, int x1, int y1) {
     float d[6] = {x0 / kTexture, y0 / kTexture, x1 / kTexture, y1 / kTexture, float(x1 - x0), float(y1 - y0)};
@@ -125,6 +143,7 @@ bool Ready(uint32_t screen_sheet) {
                          p.row->unlit_y + p.r1);
                 n++;
             }
+    Def(g.sheet + n * 32, t0, kWholeX, kWholeY, kWholeX + kWholeW, kWholeY + 24);
     return true;
 }
 
@@ -151,15 +170,21 @@ void Draw(X86Context& ctx, float x, float y, uint32_t color, int count) {
     ctx.ecx = ecx;
 }
 
-// the label's rects from its first sprite: the unlit pieces (sprite 1 on) or the lit ones
-int LabelEntries(uint32_t at, int first_sprite, uint32_t flags) {
+// the label's left edge
+int LabelX() {
     int width = 0;
     for (const Letter& l : kLabel) width += l.parts[0].x1 - l.parts[0].x0;
-    int x = kCenterX - width / 2, n = 0, sprite = first_sprite;
+    return kCenterX - width / 2;
+}
+
+// the label's rects from its first sprite: the unlit pieces (sprite 1 on) or the lit ones
+int LabelEntries(uint32_t at, int first_sprite, uint32_t flags) {
+    int x = LabelX(), n = 0, sprite = first_sprite;
     for (const Letter& l : kLabel) {
         for (int i = 0; i < l.count; i++) {
             const Piece& p = l.parts[i];
-            Entry(at + n * 16, x, kLabelY + p.r0, x + p.x1 - p.x0, kLabelY + p.r1, sprite++, flags);
+            Entry(at + n * 16, x + p.dx, kLabelY + p.r0 + p.dy, x + p.dx + p.x1 - p.x0, kLabelY + p.r1 + p.dy,
+                  sprite++, flags);
             n++;
         }
         x += l.parts[0].x1 - l.parts[0].x0;
@@ -192,7 +217,8 @@ void PcRowDraw(X86Context& ctx, uint8_t*) {
     if (!Ready(::kernel::R32(screen + 0x6C))) return;
     // the tube and the label: from the picture, as its own sprites are (flags 0x2000)
     Entry(g.list, 18 + 96, kTubeY, 18 + 508, kTubeY + 32, 0, 0x2000);
-    int n = 1 + LabelEntries(g.list + 16, 1, 0x2000);
+    int n = 1 + LabelEntries(g.list + 16, 1, 0x2000), x = LabelX() - kWholeLeft;
+    Entry(g.list + n++ * 16, x, kLabelY, x + kWholeW, kLabelY + 24, kSprites - 1, 0x2000);
     Draw(ctx, F32(screen + 0x90), F32(screen + 0x94), 0xFFFFFFFF, n);
 }
 
@@ -224,7 +250,7 @@ void PcRowNavAfter(X86Context& ctx, uint8_t*) {
     uint32_t v = ctx.eax;
     uint32_t cur = v < uint32_t(kVirtualRow) ? v : v == uint32_t(kVirtualRow) ? kOurs : v - 1;
     ctx.eax = cur;
-    if (cur != kOurs || !Pressed() || QuickMenuOpen()) return;
+    if (cur != kOurs || !(Pressed() || MenuClick()) || QuickMenuOpen()) return;
     uint32_t ecx = ctx.ecx;
     ctx.ecx = ctx.esi;
     ::kernel::CallGuest(ctx, kPlaySound, {kAcceptSound});
