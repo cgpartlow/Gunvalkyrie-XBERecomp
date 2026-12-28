@@ -448,5 +448,7 @@ After a change to the renderers (`sdk\runtime\gpu`), run `tests\run.bat`: it dra
 - [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) (Xintao Wang) and [HDcube](https://github.com/Venomalia/HDcube) (Venomalia), downloaded by the UI upscaler on the player's PC; neither is part of this project.
 - [Zydis](https://github.com/zyantific/zydis), [toml++](https://github.com/marzer/tomlplusplus), [Dear ImGui](https://github.com/ocornut/imgui) and [SDL](https://github.com/libsdl-org/SDL).
 
+**Special thanks** to [GiladN1](https://github.com/GiladN1) for testing the game and providing shader data.
+
 ## License
 This project is under the MIT license (see `LICENSE`). The `sdk` folder is TGP482's Xbox XBE Recomp, also under the MIT license (see `sdk/LICENSE`). Gunvalkyrie is a trademark of SEGA. This project is not affiliated with or endorsed by SEGA.
