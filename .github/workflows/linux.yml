@@ -1,0 +1,12 @@
+# Makes the Linux download with the shared launcher (https://github.com/cgpartlow/xbe-recomp-linux-launcher) and this
+# port's linux folder, and attaches it to a release when one is published. A push that changes either only builds it.
+name: linux
+on:
+  release: { types: [published] }
+  push:
+    paths: [linux/**, .github/workflows/linux.yml]
+  workflow_dispatch:
+jobs:
+  package:
+    permissions: { contents: write }
+    uses: cgpartlow/xbe-recomp-linux-launcher/.github/workflows/package.yml@main

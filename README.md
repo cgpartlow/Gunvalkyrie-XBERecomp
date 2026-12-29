@@ -441,7 +441,7 @@ After a change to the renderers (`sdk\runtime\gpu`), run `tests\run.bat`: it dra
 - `src/common/quick_menu.cpp`, `quick_settings.cpp`: the quick menu and its pages, adapted from the Links 2004 port's.
 - `src/common/ui_skin.cpp`, `ui_art.cpp`, `ui_font.cpp`: the look, the pictures and the font of everything the port draws itself; `tool_panel.cpp`, `tool_window.cpp`: its windows outside the game.
 - `art`: those pictures, our own, and in `art/blender` the scripts that render them (see [art/README.md](art/README.md)).
-- `linux`: the Linux launcher: its source (`linux/launcher`), and its settings and look for this game, in the same art (`art/blender/launcher.py`); `linux/steam/make.py` makes the Steam library's pictures from the player's copy of the game.
+- `linux`: the settings and look of the [Linux launcher](https://github.com/cgpartlow/xbe-recomp-linux-launcher) for this game, in the same art (`art/blender/launcher.py`); `linux/steam/make.py` makes the Steam library's pictures from the player's copy of the game.
 - `src/common/pc_controls.cpp`: the keyboard and mouse as controller 1, their bindings and the controller's buttons rebound, adapted from the Links 2004 port's; `src/game/controls.cpp`: modern controls and the mouse look.
 - `src/game/menu_mouse.cpp`: the mouse in the game's menus.
 - `src/game/options_menu.cpp`: OPTIONS > PC GRAPHICS; `src/game/pause.cpp`: the game held still while the quick menu is open.
