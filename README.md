@@ -125,7 +125,7 @@ The latest version can be downloaded from the [Releases](../../releases) page.
 
 **Latest** follows new GE-Proton releases. If one gives you trouble, pick an older one from the list. The port, its settings and your saves are in `~/.local/share/xbe-recomp/games/gunvalkyrie`, or wherever you choose under **Install folder**: an installed game is moved there, saves and all.
 
-**ADD TO STEAM**, on the **STEAM** tab, puts the game in your Steam library, for the Steam Deck's Gaming Mode. Restart Steam to see it. Its artwork is made on your PC from your own copy of the game, so press **PLAY** and choose your game first. If you'd rather have [SteamGridDB](https://www.steamgriddb.com)'s, save your own free key in the launcher first. Artwork you have set yourself is kept. **REMOVE FROM STEAM** takes the game out again.
+**ADD TO STEAM**, on the **STEAM** tab, puts the game in your Steam library, for the Steam Deck's Gaming Mode. Restart Steam to see it. Under **Steam starts**, choose whether Steam goes straight into the game or opens the launcher first. Its artwork is made on your PC from your own copy of the game, so press **PLAY** and choose your game first. If you'd rather have [SteamGridDB](https://www.steamgriddb.com)'s, save your own free key in the launcher first. Artwork you have set yourself is kept. **REMOVE FROM STEAM** takes the game out again.
 
 Not using Steam? **CREATE SHORTCUT** puts the game on your desktop and in your menu. It starts the game directly, without the launcher.
 
