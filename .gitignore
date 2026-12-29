@@ -3,6 +3,7 @@
 /build/
 *.zip
 *.7z
+*.tar.gz
 *.pdb
 *.exe
 *.dll

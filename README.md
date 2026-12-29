@@ -116,6 +116,23 @@ The latest version can be downloaded from the [Releases](../../releases) page.
    Or keep the game where it is: if `assets` has no game, a box says so, with **Browse...** to choose the disc image or the `default.xbe` of the extracted files (the place is kept in `settings.toml` as `game_path`), **Try Again** after putting the game in `assets`, and **Exit**. `assets` is always looked in first.
 3. Run `Gunvalkyrie.exe`. The first start compiles the game's code for your PC behind a progress window. This only happens once.
 
+### Linux and Steam Deck
+`Gunvalkyrie-XBERecomp-Linux.tar.gz` on the [Releases](../../releases) page has a launcher that installs the port, gets [GE-Proton](https://github.com/GloriousEggroll/proton-ge-custom) for it and updates both. Steam is not needed, and a controller works all of it.
+
+1. Extract it anywhere you like and run `Gunvalkyrie`.
+2. Choose **INSTALL**, then **PLAY**.
+3. The first time, a box says there is no game yet: choose **Browse...** and show it your disc image (`.iso`) or `default.xbe`. Your own folders are under `Z:`.
+
+**Latest** follows new GE-Proton releases. If one gives you trouble, pick an older one from the list. The port, its settings and your saves are in `~/.local/share/xbe-recomp/games/gunvalkyrie`, or wherever you choose under **Install folder**: an installed game is moved there, saves and all.
+
+**ADD TO STEAM**, on the **STEAM** tab, puts the game in your Steam library, for the Steam Deck's Gaming Mode. Restart Steam to see it. Its artwork is made on your PC from your own copy of the game, so press **PLAY** and choose your game first. If you'd rather have [SteamGridDB](https://www.steamgriddb.com)'s, save your own free key in the launcher first. Artwork you have set yourself is kept. **REMOVE FROM STEAM** takes the game out again.
+
+Not using Steam? **CREATE SHORTCUT** puts the game on your desktop and in your menu. It starts the game directly, without the launcher.
+
+**UNINSTALL** removes the port and its Wine prefix. Your saves, settings and game files stay in the install folder for the next time.
+
+If something goes wrong, the details are in `launcher.log`, beside `Gunvalkyrie`. The launcher needs SDL2, curl, tar and Python 3, and `kdialog` or `zenity` for **CHOOSE...**. Steam installed as a Flatpak is not supported.
+
 ### Which version of the game you need
 The port is made from the **North American (NTSC-U) release** of Gunvalkyrie for the original Xbox:
 
@@ -424,6 +441,7 @@ After a change to the renderers (`sdk\runtime\gpu`), run `tests\run.bat`: it dra
 - `src/common/quick_menu.cpp`, `quick_settings.cpp`: the quick menu and its pages, adapted from the Links 2004 port's.
 - `src/common/ui_skin.cpp`, `ui_art.cpp`, `ui_font.cpp`: the look, the pictures and the font of everything the port draws itself; `tool_panel.cpp`, `tool_window.cpp`: its windows outside the game.
 - `art`: those pictures, our own, and in `art/blender` the scripts that render them (see [art/README.md](art/README.md)).
+- `linux`: the Linux launcher's settings and its look, in the same art (`art/blender/launcher.py`); `linux/steam/make.py` makes the Steam library's pictures from the player's copy of the game.
 - `src/common/pc_controls.cpp`: the keyboard and mouse as controller 1, their bindings and the controller's buttons rebound, adapted from the Links 2004 port's; `src/game/controls.cpp`: modern controls and the mouse look.
 - `src/game/menu_mouse.cpp`: the mouse in the game's menus.
 - `src/game/options_menu.cpp`: OPTIONS > PC GRAPHICS; `src/game/pause.cpp`: the game held still while the quick menu is open.
