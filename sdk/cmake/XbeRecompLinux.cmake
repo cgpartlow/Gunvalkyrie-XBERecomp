@@ -27,6 +27,10 @@ set(SDL_RENDER OFF CACHE BOOL "" FORCE)
 set(SDL_GPU OFF CACHE BOOL "" FORCE)
 set(SDL_CAMERA OFF CACHE BOOL "" FORCE)
 set(SDL_ASSERTIONS release CACHE STRING "" FORCE)
+# SDL's own for the string functions glibc has since 2.38 alone (runtime/platform/linux/old_glibc.cpp)
+foreach(name STRLCPY STRLCAT WCSLCPY WCSLCAT)
+    set(LIBC_HAS_${name} "" CACHE INTERNAL "" FORCE)
+endforeach()
 FetchContent_Declare(SDL3 GIT_REPOSITORY https://github.com/libsdl-org/SDL.git GIT_TAG release-3.4.16 GIT_SHALLOW TRUE)
 # Direct3D's types (ID3DBlob, DXGI_FORMAT, ComPtr), which the shared part of the renderers uses: headers alone
 set(DXHEADERS_BUILD_TEST OFF CACHE BOOL "" FORCE)
@@ -54,7 +58,8 @@ set(XBE_IMGUI_SOURCES
 
 # x86 to C++ recompiler, for the build and for the player's PC. The C++ runtime in it: it runs from the compiler folder
 set(XBE_COMPILER_DIR ${CMAKE_BINARY_DIR}/compiler)
-file(GLOB XBE_RECOMP_SOURCES CONFIGURE_DEPENDS ${XBE_SDK_DIR}/tools/recomp/*.cpp ${XBE_SDK_DIR}/runtime/kernel/ordinals.cpp)
+file(GLOB XBE_RECOMP_SOURCES CONFIGURE_DEPENDS ${XBE_SDK_DIR}/tools/recomp/*.cpp ${XBE_SDK_DIR}/runtime/kernel/ordinals.cpp
+     ${XBE_SDK_DIR}/runtime/platform/linux/old_glibc.cpp)
 add_executable(xbe_recomp ${XBE_RECOMP_SOURCES})
 set_target_properties(xbe_recomp PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${XBE_COMPILER_DIR})
 target_include_directories(xbe_recomp PRIVATE ${XBE_SDK_DIR}/runtime ${XBE_SDK_DIR}/tools/recomp)

@@ -304,9 +304,10 @@ constexpr uint32_t kPipelinesMagic = 0x324C5058;  // pipelines.list's, "XPL2" (i
 // ---- recipes: a shader by what it is generated from, a name that outlives the generated source ----
 // pipelines.list names its shaders by recipe, not by cache name: a runtime generating a shader differently gives it
 // a new cache name, but the recipe still says which shader it is. g_current holds each recipe's shader as this
-// runtime generates it (Direct3D's cache name), from the background compiles and from the draws
+// runtime generates it (its cache name), from the background compiles and from the draws; one map for each Flavour,
+// whose cache names differ
 std::mutex g_current_lock;
-std::unordered_map<uint64_t, uint64_t> g_current;
+std::unordered_map<uint64_t, uint64_t> g_current[2];
 std::atomic<uint32_t> g_resolved{0};  // g_current's entries, so a pipeline waiting for its shaders tries again
 
 // PixelKey's sizes before upstream's variant and cutout were added at its end (December 2026). A recipe whose last
@@ -358,9 +359,9 @@ uint64_t RecipeName(Record r, const void* key) {
     return r.key_size ? Hash(key, r.key_size, h) : h;
 }
 
-void Resolved(uint64_t recipe, uint64_t shader) {
+void Resolved(Flavour flavour, uint64_t recipe, uint64_t shader) {
     std::lock_guard<std::mutex> l(g_current_lock);
-    auto [it, added] = g_current.try_emplace(recipe, shader);
+    auto [it, added] = g_current[int(flavour)].try_emplace(recipe, shader);
     if (added || it->second != shader) {
         it->second = shader;
         g_resolved++;
@@ -494,11 +495,12 @@ std::string Source(const Job& j, const char*& profile) {
 void Run(const Job& j) {
     const char* profile = "";
     std::string src = Source(j, profile);
-    bool spirv = g_flavour.load() == int(Flavour::Spirv);
+    bool spirv = profile[3] == '6';  // as Source took the flavour, which can change meanwhile
     uint64_t check = 0, hash = ShaderHash(src, "main", profile, check);
     // generated differently by this runtime: still the shader a draw will ask for (the list names Direct3D's)
     if (!spirv && hash != j.r.shader) g_changed++;
-    if (!spirv) Resolved(RecipeName(j.r, j.r.kind == kPixel ? static_cast<const void*>(&j.pixel) : &j.fixed), hash);
+    Resolved(spirv ? Flavour::Spirv : Flavour::Dxbc,
+             RecipeName(j.r, j.r.kind == kPixel ? static_cast<const void*>(&j.pixel) : &j.fixed), hash);
     ComPtr<ID3DBlob> code, err;
     // in the cache, or the renderer is compiling it right now (it will be in the cache)
     if (LoadCached(hash, check, src.size(), code) || !TryClaim(hash)) {
@@ -681,7 +683,7 @@ void ReadList() {
 // a newly needed shader into the list; its recipe's name
 uint64_t Record_(Record r, const void* key) {
     uint64_t recipe = RecipeName(r, key);
-    Resolved(recipe, r.shader);
+    Resolved(Flavour::Dxbc, recipe, r.shader);  // the list names Direct3D's (ResolveSpirv for Vulkan's)
     std::lock_guard<std::mutex> l(g_lock);
     if (g_started && g_known.insert(recipe).second) Append(r, key);
     return recipe;
@@ -828,11 +830,14 @@ void RecordPipeline(const void* key, uint32_t size) {
 
 bool CurrentShader(uint64_t recipe, uint64_t& shader) {
     std::lock_guard<std::mutex> l(g_current_lock);
-    auto it = g_current.find(recipe);
-    if (it == g_current.end()) return false;
+    const auto& current = g_current[g_flavour.load()];
+    auto it = current.find(recipe);
+    if (it == current.end()) return false;
     shader = it->second;
     return true;
 }
+
+void ResolveSpirv(uint64_t recipe, uint64_t shader) { Resolved(Flavour::Spirv, recipe, shader); }
 
 uint32_t ResolvedCount() { return g_resolved.load(); }
 

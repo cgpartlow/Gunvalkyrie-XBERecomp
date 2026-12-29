@@ -14,7 +14,8 @@
 //   own copy. The list can be shared with a release: it holds none of the title's code.
 // - shader_lists\*.list: other PCs' shaders.list files, dropped here; at start their recipes the list lacks are added
 //   to it and compiled, so a list played up on one PC (a Steam Deck, say) serves them all.
-// - pipelines.list: the Direct3D 12 renderer's pipelines, made at start once the shaders are (see ListedPipelines);
+// - pipelines.list: the pipelines of the Direct3D 12 and Vulkan renderers, made at start once the shaders are (see
+//   ListedPipelines and gpu/pipeline_warm.h);
 //   other PCs' in pipeline_lists\*.list.
 #include <cstdint>
 #include <string>
@@ -85,6 +86,8 @@ void RecordPipeline(const void* key, uint32_t size);
 // shader differently: CurrentShader gives the recipe's shader as this runtime makes it, once a background compile or
 // a draw has generated it this run (false until then: a vertex program's waits for the program)
 bool CurrentShader(uint64_t recipe, uint64_t& shader);
+// the recipe's shader as Vulkan has it, whose cache name differs from Direct3D's (the Record calls are given that one)
+void ResolveSpirv(uint64_t recipe, uint64_t shader);
 // recipes resolved so far: a pipeline waiting for its shaders is tried again when it changes
 uint32_t ResolvedCount();
 // a compiled shader by its cache name alone (a listed pipeline's, whose source is not to hand)

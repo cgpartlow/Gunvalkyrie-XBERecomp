@@ -1,15 +1,19 @@
 #!/bin/bash
-# release_linux.sh <LLVM folder> [version]: builds the native Linux version and packs it as release.bat packs the Windows
+# release_linux.sh <LLVM folder> [version] [lists folder]: builds the native Linux version and packs it as release.bat packs the Windows
 # one, into Gunvalkyrie-Linux-Native.tar.gz. No game files are needed to build it, and neither they nor the game's code
 # are in it: each player's PC builds that from its own copy on the first start.
 #
 # <LLVM folder> has the bin/clang and bin/lld that build it there, which must run on any distribution: the ones from
 # LLVM's own releases (https://github.com/llvm/llvm-project/releases, LLVM-<version>-Linux-X64.tar.xz) do, a
 # distribution's need its libraries.
+#
+# [lists folder] has the shaders.list and pipelines.list to ship (out/build/linux if not given), which play fills in and
+# the Windows build shares: with them a first start makes the shaders and pipelines ahead instead of during play.
 set -e
 cd "$(dirname "$0")"
 LLVM=$(realpath "${1:?the LLVM folder}")
 VERSION=${2:-$(tr -d '\r\n ' < version.txt)}
+LISTS=$(realpath "${3:-out/build/linux}")
 NAME=Gunvalkyrie
 OUT=out/build/linux
 PACK=out/linux-release/$NAME
@@ -43,6 +47,21 @@ if ldd "$LLVM/bin/ld.lld" | grep -q 'libxml2\.so\.2'; then
     patchelf --set-rpath '$ORIGIN/../lib' "$PACK/compiler/ld.lld"
 fi
 echo "$VERSION" > "$PACK/version.txt"
+for f in shaders.list pipelines.list; do
+    if [ -s "$LISTS/$f" ]; then cp "$LISTS/$f" "$PACK/"; chmod 644 "$PACK/$f"
+    else echo "warning: no $f in $LISTS: each player's first start makes that during play"; fi
+done
+
+# what the oldest distributions it is for have (Ubuntu 22.04, Debian 12): a newer version needed here comes from the
+# build machine and goes to runtime/platform/linux/old_glibc.cpp
+for f in "$NAME" compiler/clang compiler/ld.lld compiler/xbe_recomp lib/libdxcompiler.so; do
+    for most in GLIBC_2.35 GLIBCXX_3.4.30; do
+        needs=$(objdump -T "$PACK/$f" | grep -oE "\b${most%%_*}_[0-9.]+" | sort -Vu | tail -1)
+        if [ "$(printf '%s\n' "$needs" $most | sort -V | tail -1)" != $most ]; then
+            echo "$f needs $needs, newer than $most:"; objdump -T "$PACK/$f" | grep "$needs"; exit 1
+        fi
+    done
+done
 if find "$PACK" \( -iname '*.xbe' -o -iname '*.iso' -o -name 'x86_recomp*' -o -name "$NAME.so" \) | grep .; then
     echo "game files in the package"; exit 1
 fi

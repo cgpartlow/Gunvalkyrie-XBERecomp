@@ -37,6 +37,7 @@
 #include "gpu/backend_common.h"
 #include "gpu/shader_warm.h"
 #include "gpu/capture.h"
+#include "gpu/pipeline_warm.h"
 #include "gpu/render_hooks.h"
 #include "gpu/shader_builds.h"
 #include "gpu/spirv.h"
@@ -693,6 +694,10 @@ private:
 
     // targets
     uint64_t SizedTargetKey(uint32_t data, bool depth, uint32_t gw, uint32_t gh) const;
+    void NoteTexelPass(const State& s, const Assembled& a);
+    // colour targets the title draws only by texel passes (backend_common's TexelPass), by SizedTargetKey: made at the
+    // console's size, so they filter as the console's do (Settings::native_texel_passes)
+    std::unordered_set<uint64_t> native_targets_;
     Target* FindTarget(const Surface& s, bool depth) override;
     // fit_w, fit_h: a depth buffer's target at the colour target's size, when that is smaller (EnsureDepthTarget)
     Target* EnsureTarget(const Surface& s, bool depth, uint32_t fit_w = 0, uint32_t fit_h = 0);
@@ -700,7 +705,7 @@ private:
     void ReleaseTarget(std::unordered_map<uint64_t, Target>::iterator it);
     bool CreateTargetResource(Target& t, const Surface& s);
     void ClearWhole(Image& img, bool depth);
-    void ReleaseTargets();
+    void ReleaseTargets();  // but for the pictures drawn before (DrawnBefore)
     uint32_t Samples(uint32_t want) const;
     void MarkDrawn(Target& t);
     void LatchDepthWrite(Target& t);
@@ -747,7 +752,9 @@ private:
     VkPipeline EnsurePipeline(const PsoKey& k, bool wait);
     void PostPipeline(const PsoKey& k, uint64_t hash);
     void TakeBuiltPipelines();
+    std::optional<PsoKey> ListedKey(const PsoKey& k) const;  // the bound targets' pipeline for pipelines.list
     VkPipeline CreatePipeline(const PsoKey& k);
+    VkPipeline CreatePipeline(const PsoKey& k, ID3DBlob* vs, ID3DBlob* ps);
     VkShaderModule EnsurePointShader(bool sprite);
     bool UploadConstants(const State& s, const DrawShaders& sh, const PsoKey& k, const DrawTextures& stages,
                          GuestExtent size, DrawConstants& c, Bindings& b);
@@ -960,8 +967,9 @@ private:
     std::unordered_map<uint64_t, VkShaderModule> modules_;  // by source hash, under modules_lock_
     std::mutex modules_lock_;
     std::unordered_map<uint64_t, VkPipeline> pipelines_;
+    PipelineWarm<VkPipeline> warm_;  // pipelines.list's, made ahead of their first use
     // async shaders: a draw whose pipeline is on the build threads is skipped until it is back
-    std::unordered_set<uint64_t> building_;
+    std::unordered_map<uint64_t, std::optional<PsoKey>> building_;  // with their key for pipelines.list
     std::mutex built_lock_;
     std::vector<std::pair<uint64_t, VkPipeline>> built_;  // under built_lock_
     std::atomic<bool> built_ready_{false};
@@ -1082,6 +1090,7 @@ bool VulkanBackend::Init(uint32_t width, uint32_t height) {
     scale_x_ = WantScaleX(scale_);
     msaa_set_ = app::Get().msaa;
     msaa_ = Samples(msaa_set_);
+    warm_.Start(msaa_, [this](const PsoKey& k, ID3DBlob* vs, ID3DBlob* ps) { return CreatePipeline(k, vs, ps); });
     texturedumper::Update();
     LOGR("vulkan: %ux%u guest, %ux%u window, render scale %.3f across, %.3f down", width, height, bb_w_, bb_h_,
          scale_x_, scale_);
@@ -1097,6 +1106,7 @@ bool VulkanBackend::Init(uint32_t width, uint32_t height) {
 
 // another renderer may take the window next: the GPU finishes, the swap chain and the surface go
 VulkanBackend::~VulkanBackend() {
+    warm_.Stop();
     DropBuilds();
     if (started_) g_started--;
     if (device_ && device_ready_) {
@@ -1136,6 +1146,7 @@ VulkanBackend::~VulkanBackend() {
         SavePipelineCache();
         vkDestroyPipelineCache(device_, pipeline_cache_, nullptr);
         TakeBuiltPipelines();
+        warm_.Drain([&](VkPipeline p) { vkDestroyPipeline(device_, p, nullptr); });
         for (auto& [h, p] : pipelines_) vkDestroyPipeline(device_, p, nullptr);
         for (auto& [h, p] : pass_pipelines_) vkDestroyPipeline(device_, p, nullptr);
         for (auto& [h, m] : modules_) vkDestroyShaderModule(device_, m, nullptr);
@@ -2207,10 +2218,14 @@ Target* VulkanBackend::EnsureTarget(const Surface& s, bool depth, uint32_t fit_w
     uint64_t key = SizedTargetKey(data, depth, gw, gh) | alt;
     UpdateTargetUsed(data);
     auto it = targets_.find(key);
-    if (it != targets_.end() && it->second.gw == gw && it->second.gh == gh) return &it->second;
+    // made again when it turns native or back (a picture drawn at one scale is not kept into the other)
+    bool native = !depth && native_targets_.count(SizedTargetKey(data, false, gw, gh));
+    if (it != targets_.end() && it->second.gw == gw && it->second.gh == gh && it->second.native == native)
+        return &it->second;
     if (it != targets_.end()) ReleaseTarget(it);
     Target t;
     t.depth = depth;
+    t.native = native;
     t.gw = gw;
     t.gh = gh;
     if (!CreateTargetResource(t, s)) return nullptr;
@@ -2221,6 +2236,28 @@ Target* VulkanBackend::EnsureTarget(const Surface& s, bool depth, uint32_t fit_w
     t.sig = MemSig(data, t.bytes);
     auto& ref = targets_[key] = std::move(t);
     return &ref;
+}
+
+// A colour target drawn by a texel pass is kept at the console's size from then on (made again now if it was scaled),
+// until a draw of another kind goes into it
+void VulkanBackend::NoteTexelPass(const State& s, const Assembled& a) {
+    if (!app::Get().native_texel_passes) {
+        native_targets_.clear();  // each made again at the render scale when next bound
+        return;
+    }
+    if (!s.rt.header) return;
+    uint32_t gw, gh;
+    SurfaceSize(s.rt, gw, gh);
+    uint64_t key = SizedTargetKey(mem::VirtualFromPhysical(s.rt.data), false, gw, gh);
+    auto is_target = [&](uint32_t data, uint32_t w, uint32_t h) {
+        return targets_.count(SizedTargetKey(data, false, w, h)) != 0;
+    };
+    if (TexelPass(s, a, gw, gh, is_target)) {
+        if (native_targets_.insert(key).second)
+            LOGI("vulkan: target %08X (%ux%u) is drawn texel for texel, kept at the console's size", s.rt.data, gw, gh);
+    } else if (native_targets_.erase(key)) {
+        LOGI("vulkan: target %08X (%ux%u) drawn another way, back to the render scale", s.rt.data, gw, gh);
+    }
 }
 
 // a resized target goes, after the instance drawing to it
@@ -2239,6 +2276,7 @@ bool VulkanBackend::CreateTargetResource(Target& t, const Surface& s) {
     uint32_t samples = t.gw == guest_w_ && t.gh == guest_h_ ? msaa_ : 1;
     if (hooks_) hooks_->MakeTarget(s, t.depth, t.gw, t.gh, sc, samples, t.fmt);
     if (sc != scale_) sx = sc;  // the hooks' own scale, the same both ways
+    if (t.native) sc = sx = 1;
     t.w = std::max(1u, uint32_t(std::lround(t.gw * sx)));
     t.h = std::max(1u, uint32_t(std::lround(t.gh * sc)));
     ImageDesc d{t.depth ? kDepthVk : Vk(t.fmt), t.w, t.h, t.depth ? kDepthUsage : kColorUsage};
@@ -2264,11 +2302,13 @@ void VulkanBackend::ClearWhole(Image& img, bool depth) {
 
 void VulkanBackend::ReleaseTargets() {
     EndRendering();
-    for (auto& [key, t] : targets_) {
+    std::erase_if(targets_, [&](auto& kept) {
+        Target& t = kept.second;
+        if (DrawnBefore(t, presents_, guest_w_, guest_h_)) return false;
         Retire(t.img);
         Retire(t.fb);
-    }
-    targets_.clear();
+        return true;
+    });
     for (auto& [data, m] : target_mips_) Retire(m.img);
     for (auto& [data, b] : depth_bits_) Retire(b);
     target_mips_.clear();
@@ -2510,8 +2550,11 @@ void VulkanBackend::EnsureVertexShader(const State& s, const Assembled& a, DrawS
     // into the list of shaders compiled ahead of their first use, under Direct3D's name for it (one list for both)
     uint64_t check = 0;
     uint64_t listed = warm::ShaderHash(src, "main", "vs_5_0", check);
-    if (sh.prog) warm::RecordProgram(listed, s.vs->program, a.regs, a.decode, sh.sprite, sh.quad);
-    else warm::RecordFixed(listed, a.regs, a.pretransformed, a.decode, sh.fk, sh.quad);
+    uint64_t recipe = sh.prog
+                          ? warm::RecordProgram(listed, s.vs->program, a.regs, a.decode, sh.sprite, sh.quad)
+                          : warm::RecordFixed(listed, a.regs, a.pretransformed, a.decode, sh.fk, sh.quad);
+    warm::ResolveSpirv(recipe, sh.vh);
+    warm_.NoteRecipe(sh.vh, recipe);
 }
 
 bool VulkanBackend::BindStageTexturesAndTargets(const State& s, DrawTextures& stages) {
@@ -2845,7 +2888,9 @@ void VulkanBackend::EnsurePixelShader(const PixelKey& pk, DrawShaders& sh) {
     sh.ph = shaders_.Register(src, "main", "ps_6_0");
     shader_src_[sh.pkey ^ kPixelKeySalt] = sh.ph;
     uint64_t check = 0;
-    warm::RecordPixel(warm::ShaderHash(src, "main", "ps_5_0", check), pk);
+    uint64_t recipe = warm::RecordPixel(warm::ShaderHash(src, "main", "ps_5_0", check), pk);
+    warm::ResolveSpirv(recipe, sh.ph);
+    warm_.NoteRecipe(sh.ph, recipe);
 }
 
 void VulkanBackend::BuildPipelineKey(const State& s, const Assembled& a, uint64_t vh, uint64_t ph, PsoKey& k) {
@@ -2875,18 +2920,35 @@ VkPipeline VulkanBackend::EnsurePipeline(const PsoKey& k, bool wait) {
     uint64_t h = Hash(&k, sizeof(k));
     auto it = pipelines_.find(h);
     if (it != pipelines_.end()) return it->second;
-    if (app::Get().async_shaders && !wait && !cap_.file) {
+    bool async = app::Get().async_shaders && !wait && !cap_.file;
+    VkPipeline p = VK_NULL_HANDLE;
+    using Warm = PipelineWarm<VkPipeline>::Found;
+    switch (warm_.Take(h, p, !async)) {
+        case Warm::Taken: return pipelines_[h] = p;
+        case Warm::Making: unfinished_ = true; return VK_NULL_HANDLE;
+        case Warm::None: break;
+    }
+    if (async) {
         PostPipeline(k, h);
         return VK_NULL_HANDLE;
     }
     PerfScope perf_compile{g_perf.compile};
     g_perf.psos++;
-    return pipelines_[h] = CreatePipeline(k);
+    p = CreatePipeline(k);
+    if (p) {
+        if (auto listed = ListedKey(k)) warm::RecordPipeline(&*listed, sizeof(*listed));
+    }
+    return pipelines_[h] = p;
+}
+
+std::optional<PsoKey> VulkanBackend::ListedKey(const PsoKey& k) const {
+    const Target* t = bound_rt_ ? bound_rt_ : bound_ds_;
+    return warm_.Listed(k, t && t->gw == guest_w_ && t->gh == guest_h_);
 }
 
 void VulkanBackend::PostPipeline(const PsoKey& k, uint64_t hash) {
     unfinished_ = true;
-    if (!building_.insert(hash).second) return;
+    if (!building_.try_emplace(hash, ListedKey(k)).second) return;
     PostBuild([this, k, hash] {
         VkPipeline p = CreatePipeline(k);
         std::lock_guard lock(built_lock_);
@@ -2899,9 +2961,13 @@ void VulkanBackend::TakeBuiltPipelines() {
     std::lock_guard lock(built_lock_);
     built_ready_ = false;
     for (auto& [hash, p] : built_) {
+        auto it = building_.find(hash);
+        if (it != building_.end()) {
+            if (p && it->second) warm::RecordPipeline(&*it->second, sizeof(PsoKey));
+            building_.erase(it);
+        }
         // one a waiting draw made meanwhile stays, command buffers hold it
         if (!pipelines_.emplace(hash, p).second) vkDestroyPipeline(device_, p, nullptr);
-        building_.erase(hash);
     }
     built_.clear();
 }
@@ -2911,6 +2977,10 @@ VkPipeline VulkanBackend::CreatePipeline(const PsoKey& k) {
     ID3DBlob* vs = shaders_.Code(k.vs);
     ID3DBlob* ps = shaders_.Code(k.ps);
     if (!vs || !ps) return VK_NULL_HANDLE;
+    return CreatePipeline(k, vs, ps);
+}
+
+VkPipeline VulkanBackend::CreatePipeline(const PsoKey& k, ID3DBlob* vs, ID3DBlob* ps) {
     bool points = k.topo == uint32_t(Topology::Points);
     VkShaderModule vm = EnsureModule(k.vs, vs);
     VkShaderModule pm = EnsureModule(k.ps, ps);
@@ -3354,6 +3424,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     // a level's first frame may draw everything once: past the ring every upload would be a buffer of its own
     if (CurrentFrame().used > kUploadSize - kUploadReserve) Submit(true);
     if (!play && hooks_ && !hooks_->Geometry(s, asm_)) return skip("the game's hooks");
+    if (!play) NoteTexelPass(s, a);
     if (!BindTargets(s)) return skip("no target");
     if (hooks_ && hooks_->Bound(*this, s, bound_rt_, bound_ds_, a.pretransformed) && !BindTargets(s)) {
         return skip("no target");
@@ -3380,7 +3451,9 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     uint32_t stencil_ref = SimpleState(s, kMStencilRef) & 0xFF;
     if (hooks_) hooks_->Pipeline(s, k, stencil_ref);
     // a quad is a picture or a pass over the screen: left out it shows what lies under it, so it waits
-    VkPipeline pipeline = EnsurePipeline(k, count <= kQuadVertices);
+    bool wait = count <= kQuadVertices;
+    if (!play && !MayLeaveOut(bound_rt_ ? *bound_rt_ : *bound_ds_, presents_, guest_w_, guest_h_)) wait = true;
+    VkPipeline pipeline = EnsurePipeline(k, wait);
     if (!pipeline) return skip("shader or pipeline failed");
 
     // constants, texture views and samplers, then the draw in its targets' instance

@@ -1234,10 +1234,27 @@ static uint32_t Language() {
     return app::kGame.language ? app::kGame.language() : kEnglish;
 }
 
+// minutes from local time to UTC now, summer time in it: the console's own summer time settings stay empty, so XAPI
+// takes this one alone (Settings::local_time)
+static uint32_t TimeZoneBias() {
+    if (!app::Get().local_time) return 0;
+    std::time_t now = std::time(nullptr);
+    std::tm utc{}, local{};
+#ifdef _WIN32
+    if (gmtime_s(&utc, &now) || localtime_s(&local, &now)) return 0;
+#else
+    if (!gmtime_r(&now, &utc) || !localtime_r(&now, &local)) return 0;
+#endif
+    utc.tm_isdst = local.tm_isdst;
+    std::time_t as_local = std::mktime(&utc);
+    return as_local == std::time_t(-1) ? 0 : uint32_t(int32_t((as_local - now) / 60));
+}
+
 KERNEL_EXPORT(24, ExQueryNonVolatileSetting, 5) {
     uint32_t index = a[0], type_out = a[1], value = a[2], len = a[3], result_len = a[4];
     uint32_t v = 0;
     switch (index) {
+        case 0: v = TimeZoneBias(); break;         // XC_TIMEZONE_BIAS
         case 7: v = Language(); break;             // XC_LANGUAGE
         case 8: v = VideoFlags(); break;          // XC_VIDEO_FLAGS
         case 9: v = dsound::AudioFlags(); break;   // XC_AUDIO_FLAGS
@@ -1258,6 +1275,19 @@ KERNEL_EXPORT(24, ExQueryNonVolatileSetting, 5) {
             W32(value + 0x2C, 1);                     // factory game region
         }
         if (result_len) W32(result_len, 0x100);
+        return kSuccess;
+    }
+    if (index == 0xFF) {
+        // the user settings alone (XC_MAX_OS), which XAPI reads its time zone from
+        if (type_out) W32(type_out, 3);  // REG_BINARY
+        if (value && len >= 0x3C) {
+            W32(value + 0x04, TimeZoneBias());
+            W32(value + 0x30, Language());
+            W32(value + 0x34, VideoFlags());
+            W32(value + 0x38, dsound::AudioFlags());
+        }
+        if (result_len) W32(result_len, len);
+        LOG_FIRST(1, "ExQueryNonVolatileSetting FF: time zone %d minutes", int32_t(TimeZoneBias()));
         return kSuccess;
     }
     if (type_out) W32(type_out, 4);  // REG_DWORD

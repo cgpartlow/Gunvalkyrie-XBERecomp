@@ -46,9 +46,13 @@ struct Output {
 
 Output Open() {
     Output out;
-    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "512");
     SDL_SetHint(SDL_HINT_AUDIO_DEVICE_STREAM_ROLE, "game");
     if (!SDL_WasInit(SDL_INIT_AUDIO) && !SDL_InitSubSystem(SDL_INIT_AUDIO)) return out;
+    // SDL gives PulseAudio's server no more than this ahead: with 512 a busy PC was late for some, 3 ms cut out of the
+    // sound each time. The environment variable SDL_AUDIO_DEVICE_SAMPLE_FRAMES overrides it
+    const char* server = SDL_GetCurrentAudioDriver();
+    bool pulse = server && !SDL_strcmp(server, "pulseaudio");
+    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, pulse ? "1536" : "512");
     SDL_AudioSpec device{};
     SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &device, nullptr);
     uint32_t mode = g_mode;
