@@ -268,8 +268,10 @@ int main(int argc, char** argv) {
     std::vector<std::string> args;
     fs::path xdk_dir;
     bool usage = false;
+    bool host = false;  // --host: only what the host is built with, from the config, no xbe
     for (int i = 1; i < argc; i++) {
-        if (std::strcmp(argv[i], "--xdk")) args.push_back(argv[i]);
+        if (!std::strcmp(argv[i], "--host")) host = true;
+        else if (std::strcmp(argv[i], "--xdk")) args.push_back(argv[i]);
         else if (++i < argc) xdk_dir = argv[i];
         else usage = true;
     }
@@ -302,6 +304,14 @@ int main(int argc, char** argv) {
     fs::path root = cfg_path.parent_path().parent_path();  // the config sits in <game>/config
     fs::path xbe_path = args.size() > 1 ? fs::path(args[1]) : root / cfg.xbe_path;
     fs::path out_dir = args.size() > 2 ? fs::path(args[2]) : root / cfg.out_dir;
+
+    if (host) {
+        if (args.size() > 1) out_dir = args[1];
+        fs::create_directories(out_dir);
+        xbe::Image none;
+        Analysis an(none, cfg);
+        return CodeGen(an, out_dir).RunHost() ? 0 : 1;
+    }
 
     std::ifstream f(xbe_path, std::ios::binary);
     if (!f) {

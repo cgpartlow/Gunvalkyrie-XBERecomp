@@ -1,3 +1,12 @@
+if(NOT WIN32)
+    # the same on Linux, Vulkan alone: cmake --build --preset linux --target renderer_test
+    add_executable(renderer_test EXCLUDE_FROM_ALL renderer_test.cpp ${XBE_GPU_SOURCES} ${XBE_IMGUI_SOURCES}
+                   ${XBE_SDK_DIR}/runtime/platform/linux/win32_compat.cpp test_host_linux.cpp)
+    set_target_properties(renderer_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
+    xbe_linux_target(renderer_test)
+    return()
+endif()
+
 # renderer_test (tests\run.bat): the renderers alone, no part of the game. Not built with it: only when asked for
 file(GLOB TEST_GPU_SOURCES CONFIGURE_DEPENDS ${XBE_SDK_DIR}/runtime/gpu/*.cpp)
 add_executable(renderer_test EXCLUDE_FROM_ALL renderer_test.cpp ${TEST_GPU_SOURCES} ${XBE_IMGUI_SOURCES})

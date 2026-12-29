@@ -20,6 +20,9 @@
 #include <string>
 #include <vector>
 
+#ifndef _WIN32
+#include <windows.h>  // Linux's stand-in comes first
+#endif
 #include <d3dcommon.h>
 #include <wrl/client.h>
 

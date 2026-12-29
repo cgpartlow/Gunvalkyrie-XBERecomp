@@ -212,6 +212,7 @@ const char* ModeName(uint32_t mode) {
 
 }  // namespace
 
+#ifdef _WIN32  // Direct3D 12's; the Vulkan renderer has its own passes over the same sources (aa, below)
 D3D12_CPU_DESCRIPTOR_HANDLE PostAA::Rtv(uint32_t i) const {
     D3D12_CPU_DESCRIPTOR_HANDLE h = rtv_heap_->GetCPUDescriptorHandleForHeapStart();
     h.ptr += size_t(i) * rtv_inc_;
@@ -398,6 +399,7 @@ ID3D12Resource* PostAA::Apply(PassContext& c, ID3D12Resource* src, DXGI_FORMAT& 
     if (out != src) fmt = kOutFormat;
     return out;
 }
+#endif
 
 namespace aa {
 const char* FxaaSource() { return kFxaaHlsl; }

@@ -9,7 +9,11 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#ifdef _WIN32
 #include <shobjidl.h>
+#else
+#include "platform/linux/dialogs_linux.h"
+#endif
 
 #include <algorithm>
 #include <cwctype>
@@ -144,6 +148,7 @@ struct Search {
     }
 };
 
+#ifdef _WIN32
 // The message box's Yes, No and Cancel named for the question (a CBT hook on the box's creation, as MessageBoxW
 // takes no button names)
 const wchar_t* g_button_names[3];
@@ -201,6 +206,12 @@ fs::path BrowseForGame() {
     if (SUCCEEDED(init)) CoUninitialize();
     return chosen;
 }
+#else
+int AskWithButtons(const std::wstring& text, const wchar_t*, const wchar_t*, const wchar_t*) {
+    return linuxhost::AskForGame(win32compat::Utf8(text.c_str()));  // Browse, Try Again, Exit
+}
+fs::path BrowseForGame() { return linuxhost::BrowseForGame(IMAGE_XBE); }
+#endif
 
 }  // namespace
 

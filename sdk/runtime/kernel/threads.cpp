@@ -6,8 +6,12 @@
 
 #include "kernel/kernel.h"
 
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+#include <pthread.h>
+#endif
 
 namespace kernel {
 
@@ -78,6 +82,9 @@ void MarkExited(Thread& t, uint32_t code) {
 }
 
 void NameHostThread(const char* name) {
+#ifndef _WIN32
+    pthread_setname_np(pthread_self(), std::string(name).substr(0, 15).c_str());  // the most Linux keeps
+#else
     wchar_t w[64];
     size_t i = 0;
     for (; name[i] && i < 63; i++) w[i] = wchar_t(name[i]);
@@ -85,11 +92,29 @@ void NameHostThread(const char* name) {
     using Fn = HRESULT(WINAPI*)(HANDLE, PCWSTR);
     static Fn set = reinterpret_cast<Fn>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "SetThreadDescription")));
     if (set) set(GetCurrentThread(), w);
+#endif
 }
 
 // recompiled code nests host frames as deep as the guest's calls, give it room
 void Spawn(std::function<void()> fn) {
     auto* f = new std::function<void()>(std::move(fn));
+#ifndef _WIN32
+    auto entry = [](void* p) -> void* {
+        std::unique_ptr<std::function<void()>> g(static_cast<std::function<void()>*>(p));
+        (*g)();
+        return nullptr;
+    };
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 64u << 20);  // touched only as deep as it goes
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_t thread;
+    if (pthread_create(&thread, &attr, entry, f)) {
+        LOGE("threads: no more threads");
+        delete f;
+    }
+    pthread_attr_destroy(&attr);
+#else
     auto entry = [](void* p) -> DWORD {
         std::unique_ptr<std::function<void()>> g(static_cast<std::function<void()>*>(p));
         (*g)();
@@ -97,6 +122,7 @@ void Spawn(std::function<void()> fn) {
     };
     HANDLE h = ::CreateThread(nullptr, 64u << 20, entry, f, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
     if (h) ::CloseHandle(h);
+#endif
 }
 
 }  // namespace
@@ -185,7 +211,11 @@ void ExitThread(uint32_t code) {
         Unregister(t);
     }
     t_current.reset();
+#ifdef _WIN32
     ::ExitThread(code);
+#else
+    pthread_exit(nullptr);
+#endif
 }
 
 void Resume(Thread& t) {

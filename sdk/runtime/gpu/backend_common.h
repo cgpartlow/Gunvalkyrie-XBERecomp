@@ -9,7 +9,11 @@
 #endif
 #include <windows.h>
 #include <d3dcommon.h>
+#ifdef _WIN32
 #include <dxgi1_6.h>
+#else
+#include <dxgiformat.h>
+#endif
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -401,9 +405,11 @@ void CaptureShaders(CaptureLog& cap, const State& s, const Assembled& a, const D
 // BGRA rows w x h as name.bmp
 void WriteBmp(const CaptureLog& cap, const char* name, const std::vector<uint8_t>& px, uint32_t w, uint32_t h);
 
+#ifdef _WIN32
 // the output showing monitor mon, false when no adapter has it; Windows' SDR brightness there in nits
 bool FindOutput(IDXGIFactory4* factory, HMONITOR mon, DXGI_OUTPUT_DESC1& desc);
 float SdrWhiteNits(HMONITOR mon);
+#endif
 
 // HDR10 output: a display with Windows HDR on, its peak and SDR white in nits
 struct HdrDisplay {
@@ -417,8 +423,10 @@ public:
     const HdrDisplay& Update();
 
 private:
+#ifdef _WIN32
     Microsoft::WRL::ComPtr<IDXGIFactory4> factory_;  // one made before Windows HDR was switched no longer tells
     HMONITOR mon_ = nullptr;
+#endif
     HdrDisplay display_;
 };
 bool HdrOn();  // any thread: what the last look up found

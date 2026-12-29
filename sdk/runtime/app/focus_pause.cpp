@@ -11,6 +11,9 @@
 #include "app/app.h"
 #include "audio/audio.h"
 #include "kernel/kernel.h"
+#ifndef _WIN32
+#include "platform/linux/linux_host.h"
+#endif
 
 namespace xnet {
 bool InSession();  // xdk/xnet.cpp
@@ -27,8 +30,12 @@ bool ShouldPause() {
     if (!Get().pause_on_focus_loss || xnet::InSession()) return false;
     // a window still hidden is opened by this same thread
     HWND hwnd = static_cast<HWND>(Window());
+#ifndef _WIN32
+    return hwnd && linuxhost::View().shown && !linuxhost::View().focused;
+#else
     if (!hwnd || !IsWindowVisible(hwnd)) return false;
     return GetForegroundWindow() != hwnd || IsIconic(hwnd);
+#endif
 }
 
 }  // namespace

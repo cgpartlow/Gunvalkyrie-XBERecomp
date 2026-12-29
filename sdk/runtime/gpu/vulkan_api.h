@@ -11,7 +11,9 @@
 #define VK_NO_PROTOTYPES
 #endif
 #include <vulkan/vulkan.h>
+#ifdef _WIN32
 #include <vulkan/vulkan_win32.h>
+#endif
 
 namespace gpu {
 
@@ -20,7 +22,14 @@ namespace gpu {
     X(vkEnumerateInstanceExtensionProperties) \
     X(vkEnumerateInstanceVersion)
 
+#ifdef _WIN32
+#define VK_SURFACE_FUNCTIONS(X) X(vkCreateWin32SurfaceKHR)
+#else
+#define VK_SURFACE_FUNCTIONS(X)  // SDL makes the window's
+#endif
+
 #define VK_INSTANCE_FUNCTIONS(X)                   \
+    VK_SURFACE_FUNCTIONS(X)                        \
     X(vkDestroyInstance)                           \
     X(vkEnumeratePhysicalDevices)                  \
     X(vkGetPhysicalDeviceProperties)               \
@@ -32,7 +41,6 @@ namespace gpu {
     X(vkEnumerateDeviceExtensionProperties)        \
     X(vkCreateDevice)                              \
     X(vkGetDeviceProcAddr)                         \
-    X(vkCreateWin32SurfaceKHR)                     \
     X(vkDestroySurfaceKHR)                         \
     X(vkGetPhysicalDeviceSurfaceSupportKHR)        \
     X(vkGetPhysicalDeviceSurfaceCapabilitiesKHR)   \

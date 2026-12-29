@@ -30,11 +30,22 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <vector>
 
 #include <imgui.h>
+#ifdef _WIN32
 #include <backends/imgui_impl_win32.h>
+#else
+#include <fcntl.h>
+#include <spawn.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+
+#include "platform/linux/images_linux.h"
+#include "platform/linux/linux_host.h"
+#endif
 
 #include "app/app.h"
 #include "core/log.h"
@@ -55,9 +66,13 @@ bool g_wide = false;  // a 16:9 display, the title's 3D widened
 constexpr float kConsole = 4.0f / 3, kWide = 16.0f / 9;
 
 fs::path Folder() {  // beside the exe: the shader cache and each run's output
+#ifndef _WIN32
+    return fs::read_symlink("/proc/self/exe").parent_path() / "renderer_test_runs";
+#else
     wchar_t p[MAX_PATH];
     GetModuleFileNameW(nullptr, p, MAX_PATH);
     return fs::path(p).parent_path() / "renderer_test";
+#endif
 }
 }  // namespace
 
@@ -152,6 +167,9 @@ FILE* g_values = nullptr;
 fs::path g_out;
 
 void SaveBmp(const fs::path& path, const kernel::HostPicture& p) {
+#ifndef _WIN32
+    linuxhost::SavePng(fs::path(path).replace_extension(".png"), p.w, p.h, p.px);
+#else
     FILE* f = _wfopen(path.c_str(), L"wb");
     if (!f) return;
     BITMAPFILEHEADER h{};
@@ -168,6 +186,7 @@ void SaveBmp(const fs::path& path, const kernel::HostPicture& p) {
     std::fwrite(&b, sizeof(b), 1, f);
     std::fwrite(p.px.data(), 1, p.px.size(), f);
     std::fclose(f);
+#endif
 }
 
 uint64_t HashColours(const uint8_t* bgra, size_t pixels) {
@@ -576,6 +595,20 @@ int RunScene(const fs::path& out) {
     s.renderer = Has("vulkan") ? app::Renderer::Vulkan : app::Renderer::D3D12;
     if (Renderer(s.renderer) != s.renderer) return 3;  // not on this PC
 
+#ifndef _WIN32
+    void* memory = mmap(nullptr, kGuestMemory, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (memory == MAP_FAILED) return 2;
+    kernel::g_base = static_cast<uint8_t*>(memory);
+    if (!SDL_Init(SDL_INIT_VIDEO)) return 2;
+    const int height = 480, width = int(std::lround(float(height) * app::DisplayAspect()));
+    SDL_Window* window = SDL_CreateWindow("Renderer test", width, height, SDL_WINDOW_VULKAN | SDL_WINDOW_BORDERLESS);
+    if (!window) return std::printf("no window: %s\n", SDL_GetError()), 2;
+    g_hwnd = window;
+    linuxhost::View().window = window;
+    linuxhost::View().width = width, linuxhost::View().height = height;
+    ImGui::CreateContext();
+    ImGui::GetIO().IniFilename = nullptr;
+#else
     kernel::g_base = static_cast<uint8_t*>(VirtualAlloc(nullptr, kGuestMemory, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
     if (!kernel::g_base) return 2;
     WNDCLASSW wc{};
@@ -590,6 +623,7 @@ int RunScene(const fs::path& out) {
     ImGui::CreateContext();
     ImGui::GetIO().IniFilename = nullptr;
     ImGui_ImplWin32_Init(g_hwnd);
+#endif
 
     const bool live = Has("live");
     std::unique_ptr<Backend> renderer = CreateRenderer(s.renderer);
@@ -599,8 +633,12 @@ int RunScene(const fs::path& out) {
     Title title(*b);
     const bool both = Renderer(app::Renderer::Vulkan) == app::Renderer::Vulkan;
     for (uint32_t n = 0; n < kFrames; n++) {
+#ifndef _WIN32
+        for (SDL_Event e; SDL_PollEvent(&e);) {}
+#else
         MSG msg;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
+#endif
         title.Frame(n);
         if (!live) continue;
         title.WriteDownScreen(n);
@@ -613,7 +651,12 @@ int RunScene(const fs::path& out) {
     std::fclose(g_pictures);
     std::fclose(g_values);
     std::fflush(stdout);
-    TerminateProcess(GetCurrentProcess(), 0);  // the renderers' threads are left where they are
+    // the renderers' threads are left where they are
+#ifndef _WIN32
+    std::_Exit(0);
+#else
+    TerminateProcess(GetCurrentProcess(), 0);
+#endif
     return 0;
 }
 
@@ -648,6 +691,28 @@ const Run& RunOf(const std::string& options) {
     std::error_code ec;
     fs::remove_all(out, ec);
     fs::create_directories(out, ec);
+#ifndef _WIN32
+    std::vector<std::string> words{fs::read_symlink("/proc/self/exe").string(), "--scene", out.string()};
+    std::istringstream split(options);
+    for (std::string w; split >> w;) words.push_back(w);
+    std::vector<char*> argv;
+    for (std::string& w : words) argv.push_back(w.data());
+    argv.push_back(nullptr);
+    posix_spawn_file_actions_t to;
+    posix_spawn_file_actions_init(&to);
+    posix_spawn_file_actions_addopen(&to, 1, log.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    posix_spawn_file_actions_adddup2(&to, 1, 2);
+    pid_t pid = 0;
+    if (posix_spawn(&pid, argv[0], &to, nullptr, argv.data(), environ) == 0) {
+        int status = 0;
+        for (int i = 0; i < 18000 && waitpid(pid, &status, WNOHANG) == 0; i++) {
+            if (i == 17999) kill(pid, SIGKILL), waitpid(pid, &status, 0);
+            Sleep(10);
+        }
+        r.code = WIFEXITED(status) ? WEXITSTATUS(status) : WTERMSIG(status) == SIGKILL ? 4 : 128 + WTERMSIG(status);
+    }
+    posix_spawn_file_actions_destroy(&to);
+#else
     wchar_t exe[MAX_PATH];
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
     std::wstring command = L"\"" + std::wstring(exe) + L"\" --scene \"" + out.wstring() + L"\" " +
@@ -671,6 +736,7 @@ const Run& RunOf(const std::string& options) {
         CloseHandle(pi.hThread);
     }
     if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+#endif
     r.log = ReadText(log);
     r.values = ReadText(out / "values.txt");
     if (FILE* f = _wfopen((out / "pictures.bin").c_str(), L"rb")) {
@@ -853,6 +919,8 @@ int RunChecks(const std::vector<std::string>& words) {
                           [=] { return SameLast(r + " hz120 reads off", r + " hz120 reads"); }});
     }
     if (checks.empty()) return 1;
+    // the rest compare with Direct3D 12's own
+    if (Renderer(app::Renderer::D3D12) == app::Renderer::D3D12) {
     const std::pair<uint32_t, std::string> rates[] = {{90, "hz90 ms4"}, {120, "hz120 ms4 x2"}, {144, "hz144 lock count"}, {240, "hz240"},
                                                     {120, "hz120 reads"}};
     for (const auto& [hz, o] : rates)
@@ -870,6 +938,7 @@ int RunChecks(const std::vector<std::string>& words) {
                           [] { return Alike("d3d12 hz120 wide bands", "vulkan hz120 wide bands"); }});
     }
     checks.push_back({"d3d12: renderer switched and skip_unseen_pass flipped while it runs", Switches});
+    }
 
     int failed = 0, ran = 0;
     for (const auto& [name, check] : checks) {

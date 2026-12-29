@@ -9,7 +9,12 @@
 #include "core/log.h"
 
 #define WIN32_LEAN_AND_MEAN
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 namespace mem {
 
@@ -26,6 +31,7 @@ static bool InPhysical(uint32_t va) {
 
 bool Init() {
     const uint64_t size = 1ull << 32;
+#ifdef _WIN32
     HANDLE ram = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, kPhysicalSize, nullptr);
     // a fixed base keeps crash dumps comparable between runs
     for (uint64_t hint : {0x100000000ull, 0x200000000ull, 0x300000000ull, 0ull}) {
@@ -49,6 +55,21 @@ bool Init() {
         UnmapViewOfFile(b + kContiguousBase);
         UnmapViewOfFile(b + kWriteCombineBase);
     }
+#else
+    // the kernel takes the hint while nothing is there, else picks a place itself; a guard of 4 GB follows, which a
+    // guest address with a large offset runs into
+    void* p = mmap(reinterpret_cast<void*>(0x100000000ull), size * 2, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE,
+                   -1, 0);
+    int ram = p == MAP_FAILED ? -1 : memfd_create("guest", MFD_CLOEXEC);
+    if (ram >= 0 && ftruncate(ram, kPhysicalSize) == 0) {
+        uint8_t* b = static_cast<uint8_t*>(p);
+        bool ok = true;
+        for (uint64_t at : {uint64_t(kContiguousBase), uint64_t(kWriteCombineBase)})
+            ok = ok && mmap(b + at, kPhysicalSize, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, ram, 0) == b + at;
+        if (ok) g_base = b;
+    }
+    if (ram >= 0) close(ram);  // the mappings keep it
+#endif
     if (!g_base) {
         LOGE("memory: could not reserve the 4 GB guest space");
         return false;
@@ -65,7 +86,12 @@ bool Commit(uint32_t va, uint32_t size) {
     uint32_t first = va & ~(kPage - 1);
     uint64_t end = (uint64_t(va) + size + kPage - 1) & ~uint64_t(kPage - 1);
     std::lock_guard<std::recursive_mutex> lock(g_lock);
-    if (!VirtualAlloc(g_base + first, size_t(end - first), MEM_COMMIT, PAGE_READWRITE)) {
+#ifdef _WIN32
+    bool committed = VirtualAlloc(g_base + first, size_t(end - first), MEM_COMMIT, PAGE_READWRITE) != nullptr;
+#else
+    bool committed = mprotect(g_base + first, size_t(end - first), PROT_READ | PROT_WRITE) == 0;
+#endif
+    if (!committed) {
         LOGE("memory: commit %08X+%X failed", first, uint32_t(end - first));
         return false;
     }
@@ -78,7 +104,13 @@ void Decommit(uint32_t va, uint32_t size) {
     uint32_t first = va & ~(kPage - 1);
     uint64_t end = (uint64_t(va) + size + kPage - 1) & ~uint64_t(kPage - 1);
     std::lock_guard<std::recursive_mutex> lock(g_lock);
+#ifdef _WIN32
     VirtualFree(g_base + first, size_t(end - first), MEM_DECOMMIT);
+#else
+    // dropped, so a commit finds zeros again
+    madvise(g_base + first, size_t(end - first), MADV_DONTNEED);
+    mprotect(g_base + first, size_t(end - first), PROT_NONE);
+#endif
     for (uint64_t p = first; p < end; p += kPage) g_committed[size_t(p >> 12)] = 0;
 }
 

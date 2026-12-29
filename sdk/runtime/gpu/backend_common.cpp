@@ -2,6 +2,9 @@
 
 #include <d3d12.h>
 #include <wrl/client.h>
+#ifndef _WIN32
+#include "platform/linux/linux_host.h"
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -1055,6 +1058,7 @@ void WriteBmp(const CaptureLog& cap, const char* name, const std::vector<uint8_t
     fclose(f);
 }
 
+#ifdef _WIN32
 app::Renderer Renderer(app::Renderer setting) { return setting; }
 
 std::unique_ptr<Backend> CreateRenderer(app::Renderer setting) {
@@ -1146,6 +1150,24 @@ const HdrDisplay& HdrWatch::Update() {
          display_.paper);
     return display_;
 }
+#else
+app::Renderer Renderer(app::Renderer) { return app::Renderer::Vulkan; }
+
+std::unique_ptr<Backend> CreateRenderer(app::Renderer) { return CreateVulkanBackend(); }
+
+bool D3D12Supported() { return false; }
+
+// as SDL last told the window's thread
+const HdrDisplay& HdrWatch::Update() {
+    linuxhost::WindowView& v = linuxhost::View();
+    HdrDisplay now{v.hdr, v.hdr_peak, v.hdr_paper};
+    if (now.on != display_.on || now.peak != display_.peak || now.paper != display_.paper)
+        LOGR("Display HDR: %s, peak %.0f nits, SDR white %.0f nits", now.on ? "on" : "off", now.peak, now.paper);
+    display_ = now;
+    g_hdr_on = now.on;
+    return display_;
+}
+#endif
 
 bool HdrOn() { return g_hdr_on; }
 

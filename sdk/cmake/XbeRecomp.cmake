@@ -1,6 +1,12 @@
 # Original Xbox static recompilation: xbe_recomp, the host runtime and add_xbe_image()
 include_guard(GLOBAL)
 
+# the native Linux build is a file of its own
+if(NOT WIN32)
+    include(${CMAKE_CURRENT_LIST_DIR}/XbeRecompLinux.cmake)
+    return()
+endif()
+
 get_filename_component(XBE_SDK_DIR ${CMAKE_CURRENT_LIST_DIR}/.. ABSOLUTE)
 # build scripts find the SDK's xdk folder and THIRD_PARTY.txt through this
 file(TO_NATIVE_PATH "${XBE_SDK_DIR}" XBE_SDK_DIR_NATIVE)

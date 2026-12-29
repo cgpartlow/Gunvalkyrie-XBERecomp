@@ -6,10 +6,14 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#ifdef _WIN32
 // IUnknown and IStream, which a lean windows.h leaves out
 #include <objidl.h>
-#include <d3dcompiler.h>
 #include <dxcapi.h>
+#else
+#include "platform/linux/dxc_linux.h"
+#endif
+#include <d3dcompiler.h>
 #include <wrl/client.h>
 
 #include <cstring>
@@ -24,6 +28,7 @@ namespace gpu {
 
 namespace {
 
+#ifdef _WIN32
 DxcCreateInstanceProc Dxc() {
     static DxcCreateInstanceProc create = [] {
         HMODULE m = LoadLibraryW(L"dxcompiler.dll");
@@ -32,6 +37,7 @@ DxcCreateInstanceProc Dxc() {
     }();
     return create;
 }
+#endif
 
 std::wstring Wide(const std::string& s) { return std::wstring(s.begin(), s.end()); }
 
@@ -39,12 +45,14 @@ std::wstring Wide(const std::string& s) { return std::wstring(s.begin(), s.end()
 
 ComPtr<ID3DBlob> CompileSpirv(const std::string& src, const std::string& entry, const std::string& profile,
                               std::string& errors) {
+#ifdef _WIN32
     // a compiler is not to be shared between threads: one per build thread
     thread_local ComPtr<IDxcCompiler3> compiler;
     if (!compiler && (!Dxc() || FAILED(Dxc()(CLSID_DxcCompiler, IID_PPV_ARGS(&compiler))))) {
         errors = "dxcompiler.dll not found";
         return nullptr;
     }
+#endif
     std::wstring target = Wide(profile);
     std::wstring main = Wide(entry);
     std::wstring textures = std::to_wstring(kSpirvTextureBinding);
@@ -55,6 +63,15 @@ ComPtr<ID3DBlob> CompileSpirv(const std::string& src, const std::string& entry, 
                              L"-fspv-target-env=vulkan1.1", L"-fspv-entrypoint-name=main", L"-fvk-use-dx-position-w",
                              L"-fvk-b-shift", L"0", L"0", L"-fvk-t-shift", textures.c_str(), L"0",
                              L"-fvk-s-shift", samplers.c_str(), L"0"};
+#ifndef _WIN32
+    // DXC's own headers and DirectX's can't be in one file on Linux
+    std::vector<uint8_t> out;
+    if (!linuxhost::CompileDxc(src, args, std::size(args), out, errors)) return nullptr;
+    ComPtr<ID3DBlob> code;
+    if (FAILED(D3DCreateBlob(out.size(), &code))) return nullptr;
+    std::memcpy(code->GetBufferPointer(), out.data(), out.size());
+    return code;
+#else
     DxcBuffer buf{src.data(), src.size(), DXC_CP_UTF8};
     ComPtr<IDxcResult> result;
     HRESULT status = E_FAIL;
@@ -75,6 +92,7 @@ ComPtr<ID3DBlob> CompileSpirv(const std::string& src, const std::string& entry, 
     }
     std::memcpy(code->GetBufferPointer(), spirv->GetBufferPointer(), spirv->GetBufferSize());
     return code;
+#endif
 }
 
 }  // namespace gpu

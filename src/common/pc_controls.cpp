@@ -32,6 +32,9 @@
 #include <toml++/toml.hpp>
 
 #include "app/app.h"
+#ifndef _WIN32
+#include "platform/linux/linux_host.h"
+#endif
 #include "common/quick_menu.h"
 #include "core/log.h"
 
@@ -491,8 +494,21 @@ bool TakesOver(LONG dx, LONG dy) {
 }
 }  // namespace
 
+// the cursor held in the middle of the window goes free
+void LetMouseGo() {
+#ifdef _WIN32
+    ClipCursor(nullptr);
+#else
+    linuxhost::Relative(false);
+#endif
+}
+
 void PadPlays() { g_pad_at = int64_t(NowMs()); }
 
+#ifndef _WIN32
+// the window's own thread holds and lets go of the mouse; its movement comes with WM_INPUT whether or not it is held
+void ControlsWindow(void*) {}
+#else
 void ControlsWindow(void* hwnd) {
     RAWINPUTDEVICE rid{};
     rid.usUsagePage = 0x01;  // generic desktop
@@ -501,19 +517,26 @@ void ControlsWindow(void* hwnd) {
     rid.hwndTarget = static_cast<HWND>(hwnd);
     if (!RegisterRawInputDevices(&rid, 1, sizeof(rid))) LOGW("controls: no raw mouse input (%lu)", GetLastError());
 }
+#endif
 
 bool ControlsMessage(void*, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t*) {
     // the cursor let go here, not only at the next frame: with PAUSE IN BACKGROUND there may be none
     if (msg == WM_ACTIVATE) {
         g_active = LOWORD(wp) != WA_INACTIVE;
-        if (!g_active && g_capturing.exchange(false)) ClipCursor(nullptr);
+        if (!g_active && g_capturing.exchange(false)) LetMouseGo();
     }
     if (msg == WM_INPUT && g_keyboard_mouse) {
+#ifndef _WIN32
+        int dx = 0, dy = 0;
+        linuxhost::Motion(lp, dx, dy);
+        {
+#else
         RAWINPUT ri;
         UINT size = sizeof(ri);
         if (GetRawInputData(reinterpret_cast<HRAWINPUT>(lp), RID_INPUT, &ri, &size, sizeof(RAWINPUTHEADER)) != UINT(-1) &&
             ri.header.dwType == RIM_TYPEMOUSE && !(ri.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE)) {
             LONG dx = ri.data.mouse.lLastX, dy = ri.data.mouse.lLastY;
+#endif
             if ((dx || dy) && g_capturing) {
                 AddMouseLook(float(dx), float(dy));
                 g_mouse_aim = true;
@@ -544,6 +567,10 @@ void UpdateMouseCapture(bool menu_open) {
     HWND hwnd = static_cast<HWND>(app::Window());
     bool want = g_keyboard_mouse && g_mouse_aim && !menu_open && InPlay() && g_active && Foreground();
     if (want) {
+#ifndef _WIN32
+        linuxhost::Relative(true);
+        if (!g_capturing) g_notches[0] = g_notches[1] = 0;
+#else
         RECT r{};
         GetClientRect(hwnd, &r);
         POINT c{(r.left + r.right) / 2, (r.top + r.bottom) / 2};
@@ -555,14 +582,15 @@ void UpdateMouseCapture(bool menu_open) {
             // the wheel's notches from before are not presses in play
             g_notches[0] = g_notches[1] = 0;
         }
+#endif
     } else if (g_capturing) {
-        ClipCursor(nullptr);
+        LetMouseGo();
     }
     g_capturing = want;
     // the window went to the background meanwhile, on its own thread: what it let go is let go again
     if (want && !g_active) {
         g_capturing = false;
-        ClipCursor(nullptr);
+        LetMouseGo();
     }
 }
 
@@ -580,7 +608,13 @@ MenuPointer ReadMenuPointer() {
     if (!g_keyboard_mouse || g_capturing || QuickMenuOpen() || !Foreground()) return p;
     POINT at{};
     RECT client{};
+#ifndef _WIN32
+    at = {LONG(linuxhost::View().mouse_x), LONG(linuxhost::View().mouse_y)};
+    GetClientRect(hwnd, &client);
+    if (at.x < 0 || at.y < 0 || at.x >= client.right || at.y >= client.bottom) return p;
+#else
     if (!GetCursorPos(&at) || !ScreenToClient(hwnd, &at) || !GetClientRect(hwnd, &client) || !PtInRect(&client, at)) return p;
+#endif
     // the frame between its bars, as the renderer shows it (d3d12.cpp BlitFrame), then the 4:3 screen in its middle
     float w = float(client.right), h = float(client.bottom), aspect = app::FrameAspect();
     float fw = std::min(w, h * aspect), fh = fw / aspect;
