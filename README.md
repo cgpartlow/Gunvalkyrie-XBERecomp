@@ -9,15 +9,16 @@ Widescreen and ultrawide. High frame rates. Strafing. Keyboard and mouse.
 [![Latest release](https://img.shields.io/github/v/release/cgpartlow/Gunvalkyrie-XBERecomp?style=for-the-badge&color=c8963c)](../../releases)
 [![Downloads](https://img.shields.io/github/downloads/cgpartlow/Gunvalkyrie-XBERecomp/total?style=for-the-badge&color=c8963c)](../../releases)
 ![Windows 64-bit](https://img.shields.io/badge/Windows-64--bit-001144?style=for-the-badge)
+![Linux 64-bit](https://img.shields.io/badge/Linux-64--bit-001144?style=for-the-badge)
 [![MIT license](https://img.shields.io/badge/License-MIT-001144?style=for-the-badge)](LICENSE)
 
-[**Download**](../../releases) · [**Install**](#installation) · [**What's new**](#whats-new-in-100) · [**Features**](#features) · [**Settings**](#settings) · [**Build**](#building) · [**Report a bug**](../../issues)
+[**Download**](../../releases) · [**Install**](#installation) · [**What's new**](#whats-new-in-101) · [**Features**](#features) · [**Settings**](#settings) · [**Build**](#building) · [**Report a bug**](../../issues)
 
 <img src="docs/media/hero.jpg" alt="A boss fight in widescreen: boosting toward a winged boss through a burst of flame" width="100%">
 
 </div>
 
-An unofficial native port of the original Xbox version of Gunvalkyrie (Smilebit, 2002), made by static recompilation with TGP482's [Xbox XBE Recomp](https://github.com/TGP482/XboxXBE-Recomp). It is not an emulator: the game's x86 code is translated to C++ ahead of time and built as a 64-bit Windows program. It draws with Direct3D 12 (or, for testing, Vulkan) and plays sound through XAudio2.
+An unofficial native port of the original Xbox version of Gunvalkyrie (Smilebit, 2002), made by static recompilation with TGP482's [Xbox XBE Recomp](https://github.com/TGP482/XboxXBE-Recomp). It is not an emulator: the game's x86 code is translated to C++ ahead of time and built as a 64-bit Windows program, with an experimental Linux one beside it. It draws with Direct3D 12 (or, for testing, Vulkan) and plays sound through XAudio2.
 
 > [!NOTE]
 > This project does not include any game assets or game code. You must provide the files from your own legally acquired copy of the game to build or play. The recompiled code is built on your PC from your own copy.
@@ -75,7 +76,24 @@ Menus, HUD, briefings and text, sharp at any resolution, made on your own PC fro
 </tr>
 </table>
 
-## What's New in 1.0.0
+## What's New in 1.0.1
+
+**New**
+- **Linux Native** (experimental): the game as a Linux program, without Wine or Proton. See [Linux Native](#linux-native).
+- **Linux Proton launcher**: choose whether Steam goes straight into the game or opens the launcher first.
+- **Vulkan renderer**: pipelines are prepared at the start, as with Direct3D 12, for fewer stutters.
+
+**Changed**
+- **Saves** are in a `saves` folder beside the game. Yours are moved there the first time you start this version. See [Your Saves](#your-saves).
+
+**Fixed**
+- The SEGA logo was smeared over a purple background with the upscaled UI on.
+- Naglfar's Pit's water could turn black on the first visit, or after changing the render scale or MSAA there.
+- Naglfar's Pit's water had a grid of squares with the Vulkan renderer at render scales above 100%.
+- Save times were in UTC instead of your local time.
+
+<details>
+<summary><b>What was new in 1.0.0</b></summary>
 
 **New**
 - **Updates**: the port can check for new versions and install them. It asks first.
@@ -108,13 +126,48 @@ Menus, HUD, briefings and text, sharp at any resolution, made on your own PC fro
 - Shader lists cut short by a crash repair themselves.
 - Stage select stopped working after returning from a stage.
 
-## Installation
-The latest version can be downloaded from the [Releases](../../releases) page.
+</details>
 
+## Installation
+The latest version can be downloaded from the [Releases](../../releases) page. There are three downloads:
+
+| | Download | Best for |
+|---|---|---|
+| **Windows** | `Gunvalkyrie-XBERecomp.v1.0.1.zip` | Windows PCs |
+| **Linux Proton** | `Gunvalkyrie-XBERecomp-Linux-Proton.tar.gz` | Steam Deck and Linux, with every feature. Start here if you're not sure. |
+| **Linux Native** (experimental) | `Gunvalkyrie-XBERecomp-Linux-Native.tar.gz` | Trying the game on Linux without Wine or Proton |
+
+### Windows
 1. Extract the zip anywhere you like.
 2. Put your game files in the `assets` folder: a disc image (`.iso`), or the extracted files, `default.xbe` with the `data` and `Media` folders beside it.
    Or keep the game where it is: if `assets` has no game, a box says so, with **Browse...** to choose the disc image or the `default.xbe` of the extracted files (the place is kept in `settings.toml` as `game_path`), **Try Again** after putting the game in `assets`, and **Exit**. `assets` is always looked in first.
 3. Run `Gunvalkyrie.exe`. The first start compiles the game's code for your PC behind a progress window. This only happens once.
+
+### Linux Proton
+`Gunvalkyrie-XBERecomp-Linux-Proton.tar.gz` on the [Releases](../../releases) page has a launcher that installs the port, gets [GE-Proton](https://github.com/GloriousEggroll/proton-ge-custom) for it and updates both. Steam is not needed, and a controller works all of it.
+
+1. Extract it anywhere you like and run `Gunvalkyrie`.
+2. Choose **INSTALL**, then **PLAY**.
+3. The first time, a box says there is no game yet: choose **Browse...** and show it your disc image (`.iso`) or `default.xbe`. Your own folders are under `Z:`.
+
+**Latest** follows new GE-Proton releases. If one gives you trouble, pick an older one from the list. The port, its settings and your saves are in `~/.local/share/xbe-recomp/games/gunvalkyrie`, or wherever you choose under **Install folder**: an installed game is moved there, saves and all.
+
+**ADD TO STEAM**, on the **STEAM** tab, puts the game in your Steam library, for the Steam Deck's Gaming Mode. Restart Steam to see it. Under **Steam starts**, choose whether Steam goes straight into the game or opens the launcher first. Its artwork is made on your PC from your own copy of the game, so press **PLAY** and choose your game first. If you'd rather have [SteamGridDB](https://www.steamgriddb.com)'s, save your own free key in the launcher first. Artwork you have set yourself is kept. **REMOVE FROM STEAM** takes the game out again.
+
+Not using Steam? **CREATE SHORTCUT** puts the game on your desktop and in your menu. It starts the game directly, without the launcher.
+
+**UNINSTALL** removes the port and its Wine prefix. Your saves, settings and game files stay in the install folder for the next time.
+
+If something goes wrong, the details are in `launcher.log`, beside `Gunvalkyrie`. The launcher needs SDL2, curl, tar and Python 3, and `kdialog` or `zenity` for **CHOOSE...**. Steam installed as a Flatpak is not supported.
+
+### Linux Native
+`Gunvalkyrie-XBERecomp-Linux-Native.tar.gz` is the game as a Linux program. It is new and experimental: if it gives you trouble, use Linux Proton.
+
+1. Extract it anywhere you can write to.
+2. Put your game files in the `assets` folder, as on Windows, or choose them when the game asks.
+3. Run `Gunvalkyrie`. The first start compiles the game's code, which takes a minute or two.
+
+It draws with Vulkan alone and needs a graphics card with Vulkan 1.3, and Ubuntu 22.04, Debian 12 or newer (glibc 2.35). It doesn't update itself, add itself to Steam or build the upscaled UI yet. A UI built on Windows works: copy its `textures/generated` folder over. Its source is on the [native-linux](../../tree/native-linux) branch.
 
 ### Your Saves
 Saves are in the `saves` folder beside the game. Copy that folder to back them up or take them to another PC.
@@ -430,6 +483,7 @@ After a change to the renderers (`sdk\runtime\gpu`), run `tests\run.bat`: it dra
 - `src/common/quick_menu.cpp`, `quick_settings.cpp`: the quick menu and its pages, adapted from the Links 2004 port's.
 - `src/common/ui_skin.cpp`, `ui_art.cpp`, `ui_font.cpp`: the look, the pictures and the font of everything the port draws itself; `tool_panel.cpp`, `tool_window.cpp`: its windows outside the game.
 - `art`: those pictures, our own, and in `art/blender` the scripts that render them (see [art/README.md](art/README.md)).
+- `linux`: the settings and look of the [Linux launcher](https://github.com/cgpartlow/xbe-recomp-linux-launcher) for this game, in the same art (`art/blender/launcher.py`); `linux/steam/make.py` makes the Steam library's pictures from the player's copy of the game.
 - `src/common/pc_controls.cpp`: the keyboard and mouse as controller 1, their bindings and the controller's buttons rebound, adapted from the Links 2004 port's; `src/game/controls.cpp`: modern controls and the mouse look.
 - `src/game/menu_mouse.cpp`: the mouse in the game's menus.
 - `src/game/options_menu.cpp`: OPTIONS > PC GRAPHICS; `src/game/pause.cpp`: the game held still while the quick menu is open.

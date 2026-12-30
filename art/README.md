@@ -17,5 +17,7 @@ but for the maker's plates: those are drawn over them in Eden Mills (the `fonts`
 interlaced), at the same size and with everything in the same place: the port knows where the tubes, screens and gauges are.
 Without this folder the menu still works, drawn plain.
 
+The Linux launcher's pictures are in the `linux` folder, made from the same parts by `blender/launcher.py`.
+
 **The scripts.** The metals are in `blender/parts.py`, the machines in `blender/scenes.py`, the painted glass, boards and
 dials in `blender/paint.py`, and the last touches in `blender/finish.py`.
