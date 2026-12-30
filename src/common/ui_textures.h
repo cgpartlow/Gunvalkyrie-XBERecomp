@@ -25,6 +25,7 @@ struct UiTexture {
     gpu::TextureDesc desc;       // as the game makes it (no address)
     std::vector<uint8_t> guest;  // level 0 as it is in the texture's memory: what the runtime's key is of
     bool font = false;           // the menus' text (spr_common's first texture): its letters are its alpha
+    bool solid = false;          // drawn without blending (the SEGA logo): its transparent pixels show, as black
 };
 
 // a file of the game's data\xbox folder by name, into out

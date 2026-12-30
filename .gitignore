@@ -3,6 +3,7 @@
 /build/
 *.zip
 *.7z
+*.tar.gz
 *.pdb
 *.exe
 *.dll
@@ -24,6 +25,7 @@
 settings.toml
 /logs/
 /hdd/
+/saves/
 /CrashDumps/
 /capture/
 /soundtracks/

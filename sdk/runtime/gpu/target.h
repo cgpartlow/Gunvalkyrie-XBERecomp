@@ -28,6 +28,27 @@ struct TargetBase {
     bool wide_reflection = false;
     // kept at the console's size (TexelPass): the title draws it only by texel passes
     bool native = false;
+    uint64_t present = 0, present_before = 0;  // the title's frames that last drew into it (MayLeaveOut)
 };
+
+// Each draw into t, the title's frame numbered present, its screen gw x gh: whether one whose pipeline isn't made yet
+// may be left out (Settings::async_shaders). Not when the title may draw t this once and read it from then on
+// (Naglfar's Pit's reflection, drawn as the stage loads, stayed black): a picture smaller than the scene that it was
+// not drawing in the last few frames
+inline bool MayLeaveOut(TargetBase& t, uint64_t present, uint32_t gw, uint32_t gh) {
+    if (t.present != present) {
+        t.present_before = t.present;
+        t.present = present;
+    }
+    bool scene = t.gw * 4 >= gw * 3 && t.gh * 4 >= gh * 3;
+    return scene || (t.present_before && present - t.present_before <= 4);
+}
+
+// A picture the title drew some time ago and may still read, as that reflection: kept at its size when the render
+// scale or MSAA changes, as the title would not draw it again
+inline bool DrawnBefore(const TargetBase& t, uint64_t present, uint32_t gw, uint32_t gh) {
+    bool scene = t.gw * 4 >= gw * 3 && t.gh * 4 >= gh * 3;
+    return !t.depth && !scene && t.present && present - t.present > 4;
+}
 
 }  // namespace gpu

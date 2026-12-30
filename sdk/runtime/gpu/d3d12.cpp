@@ -3203,7 +3203,9 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     uint32_t stencil_ref = SimpleState(s, kMStencilRef) & 0xFF;
     if (hooks_) hooks_->Pipeline(s, k, stencil_ref);
     // a quad is a picture or a pass over the screen: left out it shows what lies under it, so it waits
-    ID3D12PipelineState* pso = EnsurePipeline(k, count <= kQuadVertices);
+    bool wait = count <= kQuadVertices;
+    if (!play && !MayLeaveOut(bound_rt_ ? *bound_rt_ : *bound_ds_, presents_, guest_w_, guest_h_)) wait = true;
+    ID3D12PipelineState* pso = EnsurePipeline(k, wait);
     if (!pso) return skip("shader or pipeline failed");
     if (pso != binds_.pso) cl_->SetPipelineState(pso);
     binds_.pso = pso;
@@ -3819,8 +3821,12 @@ void D3D12Backend::ApplySettings() {
     if (std::fabs(want - scale_) > 1e-4f || std::fabs(want_x - scale_x_) > 1e-4f || remake || msaa != msaa_) {
         Flush();
         msaa_ = msaa;
-        for (auto& [key, tg] : targets_) (tg.depth ? free_dsv_ : free_rtv_).push_back(tg.view);
-        targets_.clear();
+        std::erase_if(targets_, [&](const auto& kept) {
+            const Target& tg = kept.second;
+            if (DrawnBefore(tg, presents_, guest_w_, guest_h_)) return false;
+            (tg.depth ? free_dsv_ : free_rtv_).push_back(tg.view);
+            return true;
+        });
         for (auto& [data, m] : target_mips_) ReleaseTargetMips(m);
         target_mips_.clear();
         scale_ = want;
