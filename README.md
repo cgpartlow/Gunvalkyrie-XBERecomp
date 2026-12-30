@@ -9,15 +9,16 @@ Widescreen and ultrawide. High frame rates. Strafing. Keyboard and mouse.
 [![Latest release](https://img.shields.io/github/v/release/cgpartlow/Gunvalkyrie-XBERecomp?style=for-the-badge&color=c8963c)](../../releases)
 [![Downloads](https://img.shields.io/github/downloads/cgpartlow/Gunvalkyrie-XBERecomp/total?style=for-the-badge&color=c8963c)](../../releases)
 ![Windows 64-bit](https://img.shields.io/badge/Windows-64--bit-001144?style=for-the-badge)
+![Linux 64-bit](https://img.shields.io/badge/Linux-64--bit-001144?style=for-the-badge)
 [![MIT license](https://img.shields.io/badge/License-MIT-001144?style=for-the-badge)](LICENSE)
 
-[**Download**](../../releases) · [**Install**](#installation) · [**What's new**](#whats-new-in-100) · [**Features**](#features) · [**Settings**](#settings) · [**Build**](#building) · [**Report a bug**](../../issues)
+[**Download**](../../releases) · [**Install**](#installation) · [**What's new**](#whats-new-in-101) · [**Features**](#features) · [**Settings**](#settings) · [**Build**](#building) · [**Report a bug**](../../issues)
 
 <img src="docs/media/hero.jpg" alt="A boss fight in widescreen: boosting toward a winged boss through a burst of flame" width="100%">
 
 </div>
 
-An unofficial native port of the original Xbox version of Gunvalkyrie (Smilebit, 2002), made by static recompilation with TGP482's [Xbox XBE Recomp](https://github.com/TGP482/XboxXBE-Recomp). It is not an emulator: the game's x86 code is translated to C++ ahead of time and built as a 64-bit Windows program. It draws with Direct3D 12 (or, for testing, Vulkan) and plays sound through XAudio2.
+An unofficial native port of the original Xbox version of Gunvalkyrie (Smilebit, 2002), made by static recompilation with TGP482's [Xbox XBE Recomp](https://github.com/TGP482/XboxXBE-Recomp). It is not an emulator: the game's x86 code is translated to C++ ahead of time and built as a 64-bit Windows program, with an experimental Linux one beside it. It draws with Direct3D 12 (or, for testing, Vulkan) and plays sound through XAudio2.
 
 > [!NOTE]
 > This project does not include any game assets or game code. You must provide the files from your own legally acquired copy of the game to build or play. The recompiled code is built on your PC from your own copy.
@@ -75,7 +76,24 @@ Menus, HUD, briefings and text, sharp at any resolution, made on your own PC fro
 </tr>
 </table>
 
-## What's New in 1.0.0
+## What's New in 1.0.1
+
+**New**
+- **Linux Native** (experimental): the game as a Linux program, without Wine or Proton. See [Linux Native](#linux-native).
+- **Linux Proton launcher**: choose whether Steam goes straight into the game or opens the launcher first.
+- **Vulkan renderer**: pipelines are prepared at the start, as with Direct3D 12, for fewer stutters.
+
+**Changed**
+- **Saves** are in a `saves` folder beside the game. Yours are moved there the first time you start this version. See [Your Saves](#your-saves).
+
+**Fixed**
+- The SEGA logo was smeared over a purple background with the upscaled UI on.
+- Naglfar's Pit's water could turn black on the first visit, or after changing the render scale or MSAA there.
+- Naglfar's Pit's water had a grid of squares with the Vulkan renderer at render scales above 100%.
+- Save times were in UTC instead of your local time.
+
+<details>
+<summary><b>What was new in 1.0.0</b></summary>
 
 **New**
 - **Updates**: the port can check for new versions and install them. It asks first.
@@ -108,16 +126,25 @@ Menus, HUD, briefings and text, sharp at any resolution, made on your own PC fro
 - Shader lists cut short by a crash repair themselves.
 - Stage select stopped working after returning from a stage.
 
-## Installation
-The latest version can be downloaded from the [Releases](../../releases) page.
+</details>
 
+## Installation
+The latest version can be downloaded from the [Releases](../../releases) page. There are three downloads:
+
+| | Download | Best for |
+|---|---|---|
+| **Windows** | `Gunvalkyrie-XBERecomp.v1.0.1.zip` | Windows PCs |
+| **Linux Proton** | `Gunvalkyrie-XBERecomp-Linux-Proton.tar.gz` | Steam Deck and Linux, with every feature. Start here if you're not sure. |
+| **Linux Native** (experimental) | `Gunvalkyrie-XBERecomp-Linux-Native.tar.gz` | Trying the game on Linux without Wine or Proton |
+
+### Windows
 1. Extract the zip anywhere you like.
 2. Put your game files in the `assets` folder: a disc image (`.iso`), or the extracted files, `default.xbe` with the `data` and `Media` folders beside it.
    Or keep the game where it is: if `assets` has no game, a box says so, with **Browse...** to choose the disc image or the `default.xbe` of the extracted files (the place is kept in `settings.toml` as `game_path`), **Try Again** after putting the game in `assets`, and **Exit**. `assets` is always looked in first.
 3. Run `Gunvalkyrie.exe`. The first start compiles the game's code for your PC behind a progress window. This only happens once.
 
-### Linux and Steam Deck
-`Gunvalkyrie-XBERecomp-Linux.tar.gz` on the [Releases](../../releases) page has a launcher that installs the port, gets [GE-Proton](https://github.com/GloriousEggroll/proton-ge-custom) for it and updates both. Steam is not needed, and a controller works all of it.
+### Linux Proton
+`Gunvalkyrie-XBERecomp-Linux-Proton.tar.gz` on the [Releases](../../releases) page has a launcher that installs the port, gets [GE-Proton](https://github.com/GloriousEggroll/proton-ge-custom) for it and updates both. Steam is not needed, and a controller works all of it.
 
 1. Extract it anywhere you like and run `Gunvalkyrie`.
 2. Choose **INSTALL**, then **PLAY**.
@@ -132,6 +159,20 @@ Not using Steam? **CREATE SHORTCUT** puts the game on your desktop and in your m
 **UNINSTALL** removes the port and its Wine prefix. Your saves, settings and game files stay in the install folder for the next time.
 
 If something goes wrong, the details are in `launcher.log`, beside `Gunvalkyrie`. The launcher needs SDL2, curl, tar and Python 3, and `kdialog` or `zenity` for **CHOOSE...**. Steam installed as a Flatpak is not supported.
+
+### Linux Native
+`Gunvalkyrie-XBERecomp-Linux-Native.tar.gz` is the game as a Linux program. It is new and experimental: if it gives you trouble, use Linux Proton.
+
+1. Extract it anywhere you can write to.
+2. Put your game files in the `assets` folder, as on Windows, or choose them when the game asks.
+3. Run `Gunvalkyrie`. The first start compiles the game's code, which takes a minute or two.
+
+It draws with Vulkan alone and needs a graphics card with Vulkan 1.3, and Ubuntu 22.04, Debian 12 or newer (glibc 2.35). It doesn't update itself, add itself to Steam or build the upscaled UI yet. A UI built on Windows works: copy its `textures/generated` folder over. Its source is on the [native-linux](../../tree/native-linux) branch.
+
+### Your Saves
+Saves are in the `saves` folder beside the game. Copy that folder to back them up or take them to another PC.
+
+Before 1.0.1 they were in `hdd\E`. The game moves them to `saves` the first time it starts, and never replaces a save that is already there. If you put a new version in a new folder, copy your old `hdd` or `saves` folder into it before you start it. To go back to an older version, copy what is in `saves` to `hdd\E`.
 
 ### Which version of the game you need
 The port is made from the **North American (NTSC-U) release** of Gunvalkyrie for the original Xbox:
@@ -276,7 +317,7 @@ On a display with Windows HDR on, **DISPLAY > HDR OUTPUT** (on by default) shows
 <details>
 <summary><b>Renderer</b></summary>
 
-**GRAPHICS > RENDERER** switches between Direct3D 12 (the default) and Vulkan while the game runs. The Vulkan renderer is TGP482's, new upstream, with this port's frame interpolation, widescreen fit of the HUD and menus, wide render scale, FXAA and SMAA, UI filter, shader cache and debug captures (between frames too) brought to it. It is here for testing: it has not been played as much as Direct3D 12, and the fix for Naglfar's Pit's tiled water (the small images kept at the console's resolution) is not in it yet. On the Steam Deck it may run better than Direct3D 12 through Proton. A PC without Direct3D 12 falls back to Direct3D 11.
+**GRAPHICS > RENDERER** switches between Direct3D 12 (the default) and Vulkan while the game runs. The Vulkan renderer is TGP482's, new upstream, with this port's frame interpolation, widescreen fit of the HUD and menus, wide render scale, FXAA and SMAA, UI filter, shader cache and debug captures (between frames too) brought to it. It is here for testing: it has not been played as much as Direct3D 12. On the Steam Deck it may run better than Direct3D 12 through Proton. A PC without Direct3D 12 falls back to Direct3D 11.
 
 </details>
 
@@ -293,7 +334,7 @@ While shaders your cache lacks are compiling, from start until your first stage 
 
 **Playing on more than one PC** (a desktop and a Steam Deck, say): copy each PC's `shaders.list` into a `shader_lists` folder beside the exe on the others, renamed so they don't clash (`deck.list`, `desktop.list`; any name ending in `.list`). At start, the recipes your own `shaders.list` lacks are added to it and compiled in the background. The copies can stay there; read again they add nothing. Do it both ways and every PC ends up with the same list. Copy `shaders.list` only, not `shader_cache`: each PC compiles for its own GPU and driver. A list from another version of the port is left out (the log says so).
 
-**Pipelines.** A shader isn't the whole story: before a draw, the GPU's driver combines its shaders with how it blends, tests depth and reads its vertices into a *pipeline*, and compiling one can take as long as a shader. The driver keeps its own cache, so on Windows this usually only shows the first time. On Linux (Proton) and on the Steam Deck it shows more, because Proton translates and compiles each pipeline again. So the port also keeps `pipelines.list` beside the exe, a list of every pipeline the game has needed (render states and shader names, none of the game's code), and once the shaders are ready at start it makes every listed pipeline in the background, so a stage's first frame doesn't wait for them. If that takes a while (the driver compiling them rather than taking them from its own cache, as on a first start), the **COMPILING SHADERS** notice counts them too. The list names each pipeline's shaders by their recipe in `shaders.list`, so it keeps working after a port update that changes how shaders are generated: the shaders are rebuilt from their recipes, then the pipelines from those. Keep the two files together. Another PC's `pipelines.list` goes into the `pipeline_lists` folder beside the exe (made at the first start), renamed so they don't clash (`deck.list`, `desktop.list`), and is merged into yours the same way as its `shaders.list`; copy both. (One left in `shader_lists` from before still counts; the port tells the two kinds of list apart by their contents, whichever folder they are in.) A release includes the list. A list works for any MSAA setting: one made with MSAA off still covers a PC that plays with 8x, and the other way round. Direct3D 12 renderer only (the Vulkan renderer keeps its own pipeline cache). To make each pipeline only when first needed, as before, set `precreate_pipelines = false` in the settings file.
+**Pipelines.** A shader isn't the whole story: before a draw, the GPU's driver combines its shaders with how it blends, tests depth and reads its vertices into a *pipeline*, and compiling one can take as long as a shader. The driver keeps its own cache, so on Windows this usually only shows the first time. On Linux (Proton) and on the Steam Deck it shows more, because Proton translates and compiles each pipeline again. So the port also keeps `pipelines.list` beside the exe, a list of every pipeline the game has needed (render states and shader names, none of the game's code), and once the shaders are ready at start it makes every listed pipeline in the background, so a stage's first frame doesn't wait for them. If that takes a while (the driver compiling them rather than taking them from its own cache, as on a first start), the **COMPILING SHADERS** notice counts them too. The list names each pipeline's shaders by their recipe in `shaders.list`, so it keeps working after a port update that changes how shaders are generated: the shaders are rebuilt from their recipes, then the pipelines from those. Keep the two files together. Another PC's `pipelines.list` goes into the `pipeline_lists` folder beside the exe (made at the first start), renamed so they don't clash (`deck.list`, `desktop.list`), and is merged into yours the same way as its `shaders.list`; copy both. (One left in `shader_lists` from before still counts; the port tells the two kinds of list apart by their contents, whichever folder they are in.) A release includes the list. A list works for any MSAA setting: one made with MSAA off still covers a PC that plays with 8x, and the other way round. Direct3D 12 and Vulkan share the list: one filled in with either covers the other (Vulkan also keeps its driver's own cache). Direct3D 11 does not use it. To make each pipeline only when first needed, as before, set `precreate_pipelines = false` in the settings file.
 
 **Async shaders.** What the lists don't have yet, a shader or pipeline the game needs for the first time ever on this PC, is made while the game runs on, instead of the game stopping for it (TGP482's, new upstream). The last whole picture stays up for a moment (0.2 seconds at most); if it takes longer than that, what needs the shader is missing until it is ready. Menus and passes over the whole screen always wait for theirs. It is made once, then listed as any other. **GRAPHICS > ASYNC SHADERS** turns it off: the game then waits for each one, a short stop and nothing missing.
 
@@ -394,6 +435,7 @@ Settings are kept in `settings.toml` beside the exe and can be edited while the 
 | `anti_aliasing` | `"off"` (default), `"fxaa"` or `"smaa"`, over the finished frame |
 | `msaa` | samples per pixel the screen is drawn with: `0` (off, default), `2`, `4` or `8` (fewer if the graphics card has fewer) |
 | `native_texel_passes` | `true` keeps the small images the game works out from its own data, texel for texel, at the console's resolution (default: Naglfar's Pit's ripples, which drawn at the render scale tile the water with squares), `false` draws them at the render scale with everything else |
+| `local_time` | `true` the game's clock is this PC's local time, so saves show the time on your clock (default), `false` UTC, as before |
 | `precreate_pipelines` | `true` makes the pipelines in `pipelines.list` in the background at start (default), `false` each one when a draw first needs it |
 | `async_shaders` | `true` a shader or pipeline needed for the first time is made while the game runs on, what needs it missing until then (default), `false` the game waits for it |
 | `reverb` | the reverb's settings: `"console"` from the game's own DirectSound library (default), `"simple"` worked out by the SDK |

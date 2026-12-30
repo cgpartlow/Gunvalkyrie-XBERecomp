@@ -55,5 +55,5 @@ rem and the pipelines (render states, none of the game's code), made in the back
 if exist "%OUT%\pipelines.list" 7z a "%ZIP%" ".\%OUT%\pipelines.list" >nul
 echo.
 echo   %ZIP% is ready: no game files or game code are in it, attach it to a GitHub release.
-echo   Tag the release v%VERSION% on GitHub, with this one zip. GitHub adds the Linux download to it a few minutes after
-echo   it is published. A pre-release is not offered to players as an update.
+echo   Tag the release v%VERSION% on GitHub, with this one zip and the native-linux branch's tar.gz. GitHub adds the Linux Proton
+echo   download to it a few minutes after it is published. A pre-release is not offered to players as an update.

@@ -77,6 +77,7 @@ struct GameInfo {
     const wchar_t* release = nullptr;  // the game's release this build is made from, named when another is found
     const WindowStyle* windows = nullptr;  // null for the runtime's own plain window
     const wchar_t* hdd = nullptr;          // hard disk folder beside the exe, null for "hdd"
+    const wchar_t* saves = nullptr;        // and its drive E, the player's saves (app/saves.h), null for "saves"
     // the refresh rate cap is the rate the title asks Direct3D for, its speed isn't proven above it (logic_rate goes before)
     bool title_frame_rate = false;
 };

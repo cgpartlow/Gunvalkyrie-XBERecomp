@@ -46,6 +46,8 @@ struct Settings {
                                       // ripples) kept at the console's size, else scaled with the rest
     bool precreate_pipelines = true;  // pipelines.list's pipelines made in the background at start (gpu/shader_warm.h),
                                       // else each when a draw first needs it, as before
+    bool local_time = true;          // the console's clock set to this PC's time zone, as its owner would have it: titles
+                                     // show local times (saves), else UTC, as before
     bool ui_bilinear = false;        // screen space draws (HUD, menus, text) read their textures filtered, not as the title asks
     bool dump_textures = false;      // each texture once into textures\dumps\ beside the exe
     uint32_t texture_dump_format = 0;  // 0 PNG, 1 DDS

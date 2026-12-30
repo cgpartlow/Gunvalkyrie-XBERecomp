@@ -87,6 +87,7 @@ void Load() {
     s.generated_textures = t["generated_textures"].value_or(s.generated_textures);
     s.precreate_pipelines = t["precreate_pipelines"].value_or(s.precreate_pipelines);
     s.native_texel_passes = t["native_texel_passes"].value_or(s.native_texel_passes);
+    s.local_time = t["local_time"].value_or(s.local_time);
     s.ui_bilinear = t["ui_filter"].value_or(std::string(s.ui_bilinear ? "bilinear" : "original")) == "bilinear";
     s.dump_textures = t["dump_textures"].value_or(s.dump_textures);
     s.texture_dump_format = std::min(t["texture_dump_format"].value_or(s.texture_dump_format), 1u);
@@ -138,6 +139,7 @@ toml::table Table() {
                   {"custom_textures", s.custom_textures},
                   {"generated_textures", s.generated_textures},
                   {"native_texel_passes", s.native_texel_passes},
+                  {"local_time", s.local_time},
                   {"precreate_pipelines", s.precreate_pipelines},
                   {"ui_filter", s.ui_bilinear ? "bilinear" : "original"},
                   {"dump_textures", s.dump_textures},
