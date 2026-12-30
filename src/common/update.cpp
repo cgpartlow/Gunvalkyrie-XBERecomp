@@ -275,7 +275,7 @@ fs::path Place(const std::string& name) {
 
 // the player's own, whatever a zip holds
 bool Kept(const std::string& name) {
-    for (const char* own : {"assets/", "hdd/", "textures/", "logs/", "update/", "settings.toml"})
+    for (const char* own : {"assets/", "saves/", "hdd/", "textures/", "logs/", "update/", "settings.toml"})
         if (name.rfind(own, 0) == 0) return true;
     return false;
 }

@@ -24,6 +24,7 @@
 #include <windows.h>
 
 #include "app/app.h"
+#include "app/saves.h"
 #include "core/input.h"
 #include "core/log.h"
 #include "gpu/backend.h"
@@ -53,6 +54,8 @@ bool InitVideo() {
         LOGE("no display: %s", SDL_GetError());
         return false;
     }
+    // X11 takes the setup window's picture as it is, Wayland through SDL's renderer alone
+    if (!std::strcmp(SDL_GetCurrentVideoDriver(), "x11")) SDL_SetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION, "0");
     LOGR("Display: SDL through %s", SDL_GetCurrentVideoDriver());
     ListDisplays();
     return true;
@@ -446,8 +449,14 @@ int main(int argc, char** argv) {
     input::Init();
     if (app::kGame.window) app::kGame.window(app::g_window);
     std::string hdd = app::kGame.hdd ? win32compat::Utf8(app::kGame.hdd) : "hdd";
-    if (app::Instance() > 1) hdd += std::to_string(app::Instance());
-    if (!kernel::Boot(std::move(game.xbe), IMAGE_XBE, game.dir.string(), (app::ExeDir() / hdd).string()))
+    std::string saves = app::kGame.saves ? win32compat::Utf8(app::kGame.saves) : "saves";
+    if (app::Instance() > 1) {
+        hdd += std::to_string(app::Instance());
+        saves += std::to_string(app::Instance());
+    }
+    const std::filesystem::path disk = app::ExeDir() / hdd;
+    if (!kernel::Boot(std::move(game.xbe), IMAGE_XBE, game.dir.string(), disk.string(),
+                      app::SavesDir(disk, app::ExeDir() / saves).string()))
         return Fail(L"The game couldn't start. See the logs folder for details.");
 
     for (bool running = true; running;) {

@@ -6,6 +6,7 @@
 #include <atomic>
 
 #include "app/app.h"
+#include "app/game_info.h"
 #include "core/log.h"
 #include "platform/linux/linux_host.h"
 
@@ -21,8 +22,13 @@ int AskForGame(const std::string& text) {
     SDL_MessageBoxData box{SDL_MESSAGEBOX_WARNING | SDL_MESSAGEBOX_BUTTONS_RIGHT_TO_LEFT, nullptr, title.c_str(), text.c_str(),
                            3, buttons, nullptr};
     int answer = IDCANCEL;
-    if (!SDL_ShowMessageBox(&box, &answer) || answer < 0) return IDCANCEL;
-    return answer;
+    if (SDL_ShowMessageBox(&box, &answer)) return answer < 0 ? IDCANCEL : answer;
+    // Wayland's needs zenity or X11: the port's own box, which has two buttons
+    LOGE("the question for the game's files can't be shown: %s", SDL_GetError());
+    const app::WindowStyle* style = app::kGame.windows;
+    if (!style || !style->message) return IDCANCEL;
+    std::wstring own = std::filesystem::path(text + "\n\nChoose your game files now?").wstring();
+    return style->message(nullptr, own.c_str(), MB_YESNO | MB_ICONQUESTION) == IDYES ? IDYES : IDCANCEL;
 }
 
 std::filesystem::path BrowseForGame(const std::string& xbe) {

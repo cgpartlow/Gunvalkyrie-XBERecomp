@@ -130,6 +130,8 @@ void ReadTxrb(const std::string& name, const std::vector<uint8_t>& b, size_t at,
         if (fi.compressed || (word & kSwizzled)) t.guest.assign(b.begin() + long(data), b.begin() + long(data + level0));
         else Swizzle(&b[data], size, fi.bits / 8, t.guest);
         t.font = Lower(name) == "spr_common.spr" && i == 0;
+        // DXT1's transparent black, for black. The other pictures that have it are blended
+        t.solid = Lower(name) == "segalogo.txb";
         out.push_back(std::move(t));
     }
 }

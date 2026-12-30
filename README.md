@@ -116,6 +116,11 @@ The latest version can be downloaded from the [Releases](../../releases) page.
    Or keep the game where it is: if `assets` has no game, a box says so, with **Browse...** to choose the disc image or the `default.xbe` of the extracted files (the place is kept in `settings.toml` as `game_path`), **Try Again** after putting the game in `assets`, and **Exit**. `assets` is always looked in first.
 3. Run `Gunvalkyrie.exe`. The first start compiles the game's code for your PC behind a progress window. This only happens once.
 
+### Your Saves
+Saves are in the `saves` folder beside the game. Copy that folder to back them up or take them to another PC.
+
+Before 1.0.1 they were in `hdd\E`. The game moves them to `saves` the first time it starts, and never replaces a save that is already there. If you put a new version in a new folder, copy your old `hdd` or `saves` folder into it before you start it. To go back to an older version, copy what is in `saves` to `hdd\E`.
+
 ### Which version of the game you need
 The port is made from the **North American (NTSC-U) release** of Gunvalkyrie for the original Xbox:
 

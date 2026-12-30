@@ -7,8 +7,8 @@ namespace gv {
 
 // --upscale-ui on the command line: this run is the tool, not the game
 bool UpscaleUiAsked();
-// the upscaled images' words are still to be drawn from their typeface (ui_words.h): built before this, or by an older
-// version of them
+// the upscaled images' words are still to be drawn from their typeface (ui_words.h), or a picture is still to be put
+// right: built before this, or by an older version of them
 bool WordsWanted();
 // the tool's window and work, or the words' alone; when it is done or cancelled it starts the game again, then ends
 // this process

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <utility>
 #include <mutex>
 
 #include <windows.h>
@@ -41,6 +42,7 @@ void Refresh() {
     if (SDL_GetWindowSizeInPixels(w, &pw, &ph)) v.width = pw, v.height = ph;
     SDL_WindowFlags flags = SDL_GetWindowFlags(w);
     v.focused = (flags & SDL_WINDOW_INPUT_FOCUS) != 0;
+    if (v.focused) v.had_focus = true;
     v.minimized = (flags & SDL_WINDOW_MINIMIZED) != 0;
     v.shown = (flags & SDL_WINDOW_HIDDEN) == 0;
     float density = SDL_GetWindowPixelDensity(w);
@@ -160,7 +162,11 @@ SDL_Window* OpenPanel(int w, int h, SDL_Window* over) {
 void ShowPicture(SDL_Window* window, const uint8_t* bgra, int w, int h) {
     SDL_Surface* to = SDL_GetWindowSurface(window);
     SDL_Surface* from = to ? SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_ARGB8888, const_cast<uint8_t*>(bgra), w * 4) : nullptr;
-    if (!from) return;
+    if (!from) {
+        static bool once = false;
+        if (!std::exchange(once, true)) LOGE("the setup window can't be drawn: %s", SDL_GetError());
+        return;
+    }
     SDL_SetSurfaceBlendMode(from, SDL_BLENDMODE_NONE);
     if (to->w == w && to->h == h) SDL_BlitSurface(from, nullptr, to, nullptr);
     else SDL_BlitSurfaceScaled(from, nullptr, to, nullptr, SDL_SCALEMODE_LINEAR);

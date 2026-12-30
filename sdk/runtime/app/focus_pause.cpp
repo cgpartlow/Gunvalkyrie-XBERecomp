@@ -31,7 +31,9 @@ bool ShouldPause() {
     // a window still hidden is opened by this same thread
     HWND hwnd = static_cast<HWND>(Window());
 #ifndef _WIN32
-    return hwnd && linuxhost::View().shown && !linuxhost::View().focused;
+    // Wayland gives a window the focus only once something is drawn in it, so not before it had it
+    const linuxhost::WindowView& v = linuxhost::View();
+    return hwnd && v.shown && v.had_focus && !v.focused;
 #else
     if (!hwnd || !IsWindowVisible(hwnd)) return false;
     return GetForegroundWindow() != hwnd || IsIconic(hwnd);

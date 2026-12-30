@@ -21,6 +21,7 @@ struct WindowView {
     std::atomic<uint32_t> refresh{0};        // its display's, in hertz
     std::atomic<uint32_t> display{0};        // SDL_DisplayID
     std::atomic<bool> focused{false}, minimized{false}, shown{false};
+    std::atomic<bool> had_focus{false};      // at any time so far
     std::atomic<float> density{1};           // pixels to a window coordinate
     std::atomic<float> mouse_x{-1}, mouse_y{-1};  // in the window, in pixels; negative outside
     // the display shows HDR for this window: its peak and SDR white in nits

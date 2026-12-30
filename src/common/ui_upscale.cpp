@@ -24,7 +24,7 @@
 //    in the fonts folder (ui_words.h), into textures\generated\ui\<w>x<h>_<key>_ui.png, turns generated textures on,
 //    and starts the game again.
 // Images built before the words were drawn, or by an older version of them, get them at the game's next start
-// (WordsWanted): step 2 and the words alone, over the images there are.
+// (WordsWanted): step 2 and the words alone, over the images there are. So does the SEGA logo's its black (OverBlack).
 // The window is the one that prepares the game code (tool_window.h, app/game_code.cpp): a heading, the step, a bar,
 // the share done and the time left in the quick menu's look; its close button asks, then stops. The tool's own log is tools\realesrgan\upscale.log;
 // the game's log gets its summary.
@@ -128,9 +128,11 @@ fs::path NewFontDir() { return NewDir() / "fonts"; }
 // Mincho's metrics, whose half width letters the game's are
 const char kMenuTypeface[] = "ipam.ttf";
 // the typeface of the words in the pictures (ui_words.h), the quick menu's too, and the file beside the menu font's that
-// keeps which kWordsVersion the images' were drawn by
+// keeps which kWordsVersion the images' were drawn by, then their kPicturesVersion
 const char kWordsTypeface[] = "Eden Mills Bd.otf";
 const char kWordsDone[] = "words.txt";
+// raised when an image already built has to be changed at the next start: 1 the SEGA logo (OverBlack)
+constexpr int kPicturesVersion = 1;
 // on the command line of a game started again once its words were drawn: not again in this run, whatever came of it
 // (words.txt may not have been written: a folder that is read only, a full disk)
 const wchar_t kWordsTried[] = L"--words-tried";
@@ -372,6 +374,7 @@ struct Texture {
     std::vector<uint8_t> bgra;
     bool alpha = false;  // any pixel less than opaque
     bool font = false;   // the menus' font: its alpha is the letters
+    bool solid = false;  // drawn without blending: its transparent pixels show, as black
 };
 
 // the data\xbox folder's files, from the game's folder or its disc image
@@ -390,7 +393,7 @@ bool ListData(const fs::path& game_dir, std::vector<std::string>& names) {
     return !ec && !names.empty();
 }
 
-bool ReadTextures(std::vector<Texture>& out) {  // those with words alone when g.words
+bool ReadTextures(std::vector<Texture>& out) {  // those an image of a built set is changed for alone when g.words
     Status(L"Reading textures", 0);
     app::GameFiles game;
     if (!app::FindGame(game)) return false;
@@ -409,10 +412,11 @@ bool ReadTextures(std::vector<Texture>& out) {  // those with words alone when g
     for (const std::string& p : problems) Log("%s", p.c_str());
     for (UiTexture& u : textures) {
         if (g.cancelled) return false;
-        if (g.words && !HasWords(u.source)) continue;
+        if (g.words && !HasWords(u.source) && !u.solid) continue;
         Texture t;
         t.source = u.source;
         t.font = u.font;
+        t.solid = u.solid;
         t.key = gpu::texturedumper::ImageKey(u.desc, u.guest.data(), nullptr);
         if (!t.key || !gpu::texturedumper::DecodeBgra(u.desc, u.guest.data(), nullptr, t.bgra)) {
             Log("%s: format %02X %ux%u is not one packs replace", u.source.c_str(), u.desc.format, u.desc.width,
@@ -702,10 +706,28 @@ bool PutWords(const Texture& t, const std::vector<uint8_t>& ttf, std::vector<uin
     return drawn > 0;
 }
 
-void WordsDone(const fs::path& fonts) {
+// a picture drawn without blending, over the black its transparent pixels stand for: the game shows their colour, which
+// Bleed filled in from the letters'
+void OverBlack(std::vector<uint8_t>& image) {
+    for (size_t i = 0; i + 3 < image.size(); i += 4)
+        for (int c = 0; c < 3; c++) image[i + c] = uint8_t((image[i + c] * uint32_t(image[i + 3]) + 127) / 255);
+}
+
+// what a set's images have had done, 0 for never (a set from before pictures has the first number alone)
+struct Done {
+    int words = 0, pictures = 0;
+};
+
+Done ReadDone(const fs::path& fonts) {
+    Done d;
+    std::ifstream(fonts / kWordsDone) >> d.words >> d.pictures;
+    return d;
+}
+
+void WriteDone(const fs::path& fonts, Done d) {
     std::error_code ec;
     fs::create_directories(fonts, ec);
-    std::ofstream(fonts / kWordsDone) << kWordsVersion;
+    std::ofstream(fonts / kWordsDone) << d.words << ' ' << d.pictures;
 }
 
 // a new folder in an old one's place, the old one kept at aside until then and put back when the new one can't be
@@ -778,10 +800,11 @@ int Combine(const std::vector<Texture>& textures) {
             for (size_t i = 3; i < colour.size(); i += 4) colour[i] = 0xFF;
         }
         PutWords(t, ttf, colour);
+        if (t.solid) OverBlack(colour);
         if (gpu::texturedumper::WritePngFile(NewOutDir() / ImageName(t), w, h, colour)) written++;
         else Log("%s (%s) could not be saved", ImageName(t).c_str(), t.source.c_str());
     });
-    if (!ttf.empty()) WordsDone(NewFontDir());
+    WriteDone(NewFontDir(), {ttf.empty() ? 0 : kWordsVersion, kPicturesVersion});
     return written;
 }
 
@@ -789,18 +812,23 @@ int Combine(const std::vector<Texture>& textures) {
 
 enum class Outcome { Done, Cancelled, Failed };
 
-// the words alone, over images built without them or by an older version of them. Tried once: whatever comes of it the
-// game starts, and does not ask for it again
+// the words alone, over images built without them or by an older version of them, and the pictures drawn without
+// blending. Tried once: whatever comes of it the game starts, and does not ask for it again
 Outcome WorkWords() {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     std::vector<uint8_t> ttf;
     std::vector<Texture> textures;
-    bool read = ReadWordsTypeface(ttf) && ReadTextures(textures);
-    WordsDone(FontDir());
+    const Done before = ReadDone(FontDir());
+    const bool face = ReadWordsTypeface(ttf);
+    if (before.words >= kWordsVersion) ttf.clear();  // they are drawn already
+    bool read = ReadTextures(textures);
+    WriteDone(FontDir(), {face ? kWordsVersion : before.words, kPicturesVersion});
     if (!read) return g.cancelled ? Outcome::Cancelled : Outcome::Failed;
     Status(L"Drawing the letters", 0);
     std::atomic<int> written{0};
     Each(textures, true, [&](const Texture& t) {
+        const bool black = t.solid && before.pictures < kPicturesVersion;
+        if (!black && (ttf.empty() || !HasWords(t.source))) return;
         fs::path file = OutDir() / ImageName(t);
         uint32_t w = 0, h = 0;
         std::vector<uint8_t> image;
@@ -808,9 +836,11 @@ Outcome WorkWords() {
             Log("%s: %s is not there at %ux", t.source.c_str(), file.filename().string().c_str(), kScale);
             return;
         }
-        if (PutWords(t, ttf, image) && gpu::texturedumper::WritePngFile(file, w, h, image)) written++;
+        bool changed = PutWords(t, ttf, image);
+        if (black) OverBlack(image);
+        if ((changed || black) && gpu::texturedumper::WritePngFile(file, w, h, image)) written++;
     });
-    Log("the words of %d of %u images drawn", written.load(), unsigned(textures.size()));
+    Log("%d of %u images drawn again", written.load(), unsigned(textures.size()));
     return g.cancelled ? Outcome::Cancelled : written ? Outcome::Done : Outcome::Failed;
 }
 
@@ -967,10 +997,9 @@ bool WordsWanted() {
     std::error_code ec;
     if (std::wcsstr(GetCommandLineW(), kWordsTried)) return false;
     if (!app::Get().generated_textures || !UpscaledUiBuilt()) return false;  // off: when it is on again
-    if (FontsDir().empty() || !fs::exists(FontsDir() / kWordsTypeface, ec)) return false;
-    int version = 0;
-    std::ifstream(FontDir() / kWordsDone) >> version;
-    return version < kWordsVersion;
+    const Done done = ReadDone(FontDir());
+    if (done.pictures < kPicturesVersion) return true;
+    return done.words < kWordsVersion && !FontsDir().empty() && fs::exists(FontsDir() / kWordsTypeface, ec);
 }
 
 bool UpscaleUiAsked() { return std::wcsstr(GetCommandLineW(), L"--upscale-ui") != nullptr; }

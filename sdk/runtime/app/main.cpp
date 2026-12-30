@@ -21,6 +21,7 @@
 #include <backends/imgui_impl_win32.h>
 
 #include "app/app.h"
+#include "app/saves.h"
 #include "core/input.h"
 #include "core/log.h"
 #include "gpu/backend.h"
@@ -366,10 +367,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     input::Init();
     if (app::kGame.window) app::kGame.window(app::g_hwnd);
     std::wstring hdd = app::kGame.hdd ? app::kGame.hdd : L"hdd";
-    if (app::Instance() > 1) hdd += std::to_wstring(app::Instance());
+    std::wstring saves = app::kGame.saves ? app::kGame.saves : L"saves";
+    if (app::Instance() > 1) {
+        hdd += std::to_wstring(app::Instance());
+        saves += std::to_wstring(app::Instance());
+    }
     if (app::Instance())
         SetWindowTextW(app::g_hwnd, (std::wstring(app::kGame.title) + L" [" + std::to_wstring(app::Instance()) + L"]").c_str());
-    if (!kernel::Boot(std::move(game.xbe), IMAGE_XBE, game.dir.string(), (app::ExeDir() / hdd).string())) {
+    const std::filesystem::path disk = app::ExeDir() / hdd;
+    if (!kernel::Boot(std::move(game.xbe), IMAGE_XBE, game.dir.string(), disk.string(),
+                      app::SavesDir(disk, app::ExeDir() / saves).string())) {
         MessageBoxW(app::g_hwnd, L"The game couldn't start. See the logs folder for details.", app::kGame.short_title,
                     MB_ICONERROR);
         return 1;

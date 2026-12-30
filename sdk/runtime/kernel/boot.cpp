@@ -123,7 +123,8 @@ void SetSavedDataAddress(uint32_t surface) { g_saved_data = surface; }
 const xbe::Image* g_image = nullptr;
 static xbe::Image g_xbe;
 
-bool Boot(std::vector<uint8_t> xbe, const std::string& xbe_name, const std::string& game_dir, const std::string& data_dir) {
+bool Boot(std::vector<uint8_t> xbe, const std::string& xbe_name, const std::string& game_dir, const std::string& data_dir,
+          const std::string& saves_dir) {
     if (!mem::Init()) return false;
     g_base = mem::Base();
 
@@ -171,7 +172,7 @@ bool Boot(std::vector<uint8_t> xbe, const std::string& xbe_name, const std::stri
     }
     LOGI("boot: kernel imports resolved, %u missing", missing);
 
-    MountDefaults(game_dir, data_dir);
+    MountDefaults(game_dir, data_dir, saves_dir);
 
     // a quick reboot into this title left its launch data page behind
     g_launch_file = data_dir + "/launch.bin";
