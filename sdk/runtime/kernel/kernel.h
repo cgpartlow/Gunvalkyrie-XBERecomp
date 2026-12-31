@@ -194,6 +194,7 @@ std::vector<ObjectRef> WaitsOn(const Thread& t);  // what its kernel wait blocks
 
 // files
 void MountDefaults(const std::string& game_dir, const std::string& data_dir, const std::string& saves_dir);
+std::string GameFolder();  // the host folder the title's files are in, when they are not in a disc image (disc.h)
 bool CreateSymbolicLink(const std::string& link, const std::string& target);
 bool DeleteSymbolicLink(const std::string& link);
 std::string QuerySymbolicLink(const std::string& link);

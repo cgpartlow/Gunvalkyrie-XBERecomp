@@ -59,7 +59,8 @@ size_t FirstSentence(const std::string& text) {
 
 // what moves from one frame to the next
 skin::Swing g_needle;
-float g_surge = 0, g_lit[2] = {1, 0};
+constexpr size_t kMostButtons = 3;  // as many as the board has room for
+float g_surge = 0, g_lit[kMostButtons] = {1, 0, 0};
 int g_stage = 0;
 
 }  // namespace
@@ -130,11 +131,11 @@ void DrawToolLive(ImDrawList* dl, const ToolPanel& p, const Box& b, float u) {
         skin::Tick(dl, {at.tick.x0, y, at.tick.x0 + s, y + s}, p.ticked, u);
         skin::Text(dl, skin::Fit(u * 2.2f, at.tick.x1 - tx, p.tick_text), tx, at.tick.mid(), skin::kText, p.tick_text);
     }
-    for (size_t i = 0; i < at.buttons.size() && i < 2; i++) {
+    for (size_t i = 0; i < at.buttons.size() && i < kMostButtons; i++) {
         g_lit[i] = skin::Ease(g_lit[i], int(i) == p.lit ? 1.0f : 0.0f, 20);
         skin::Button(dl, at.buttons[i], g_lit[i], p.buttons[i], u * 2.8f, u);
     }
-    float to = p.bar ? share : p.buttons.size() < 2 ? 1.0f : p.lit == 0 ? 0.0f : 1.0f;
+    float to = p.bar ? share : p.buttons.size() < 2 ? 1.0f : float(p.lit) / float(p.buttons.size() - 1);
     skin::Settle(g_needle, to);
     skin::Needle(dl, {b.x0 + u * kDialX, b.y0 + u * kDialY}, u * kDial, g_needle.at, u);
 }

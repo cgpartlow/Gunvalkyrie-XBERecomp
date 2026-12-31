@@ -183,6 +183,8 @@ std::string ReadCString(uint32_t va, size_t max) {
     return s;
 }
 
+std::string GameFolder() { return g_devices[kCdRom].string(); }
+
 void MountDefaults(const std::string& game_dir, const std::string& data_dir, const std::string& saves_dir) {
     std::lock_guard<std::mutex> lock(g_links_lock);
     fs::path d = data_dir;

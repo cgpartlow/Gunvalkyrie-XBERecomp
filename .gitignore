@@ -34,6 +34,7 @@ settings.toml
 /shader_cache/
 /shadercache/
 /update/
+/steam_art/
 shaders.list
 gunvalkyrie.log
 

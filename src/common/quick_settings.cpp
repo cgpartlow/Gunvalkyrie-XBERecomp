@@ -23,6 +23,7 @@
 #include "common/quick_menu.h"
 #include "common/ui_skin.h"
 #include "common/ui_upscale.h"
+#include "common/steam.h"
 #include "common/update.h"
 #include "gpu/backend.h"
 #include "imgui.h"
@@ -427,13 +428,19 @@ void RunBuildUi() {
     if (!StartUiUpscale()) LOGE("quick menu: the UI upscaler did not start");
 }
 
-// ---- UPDATES (update.h) ----
+// ---- SYSTEM: Steam (steam.h), updates (update.h) and the way out ----
 
 std::string CheckUpdates() { return OnOff(g_check_updates == 1); }
 void StepCheckUpdates(int) { g_check_updates = g_check_updates == 1 ? 2 : 1; }
 void StepCheckNow(int) { CheckForUpdate(); }
+std::string Nothing() { return {}; }
 
 // a setting that is only on or off, and one that is a level (QuickRow)
+QuickRow Dialog(const char* label, std::string (*value)(), const QuickDialog& dialog) {
+    QuickRow r{label, value, nullptr};
+    r.dialog = &dialog;
+    return r;
+}
 QuickRow Toggle(const char* label, std::string (*value)(), void (*step)(int)) {
     QuickRow r{label, value, step};
     r.toggle = true;
@@ -503,13 +510,15 @@ const std::vector<QuickPage>& QuickPages() {
           {"TO PLAY IT", StageHow, StepNothing},
           Toggle("GOD MODE", GodModeOn, StepGodMode),
           {"WATER RIPPLES", WaterRipples, StepWaterRipples}}},
-        {"UPDATES",
-         {Toggle("CHECK AT STARTUP", CheckUpdates, StepCheckUpdates),
-          {"CHECK NOW", UpdateState, StepCheckNow},
+        {"SYSTEM",
+         {Dialog("STEAM", SteamState, kSteamDialog),
+          Toggle("CHECK FOR UPDATES AT STARTUP", CheckUpdates, StepCheckUpdates),
+          {"CHECK FOR UPDATES", UpdateState, StepCheckNow},
           {"INSTALL VERSION", NewVersion, StepNothing,
            "Close the game and update? Unsaved progress will be lost.",
            InstallUpdate, UpdateAvailable},
-          {"THIS VERSION", ThisVersion, StepNothing}}},
+          {"THIS VERSION", ThisVersion, StepNothing},
+          {"EXIT GAME", Nothing, StepNothing, "Exit Gunvalkyrie? Unsaved progress will be lost.", QuitGame}}},
     };
     return pages;
 }

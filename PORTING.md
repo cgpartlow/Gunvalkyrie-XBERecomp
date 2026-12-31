@@ -369,9 +369,18 @@ Two single frames, the same in 1.0.0 and 1.0.1 with Direct3D 12 (both releases r
   - A restart is the same process again (`linuxhost::Restart`), by the path the program had at its start: `/proc/self/exe` follows the old program into `update/old`. From the game it waits for the window to close (`CloseAndRestart`).
   - The upscaler is Real-ESRGAN's own Linux build of the same version. A question from its working thread is asked by the window's thread (`AnswerJob` in `tool_window.cpp`), as SDL's windows want.
   - Checked: an update from a build named 1.0.1 to the real 1.0.2 from GitHub, every file then as in a clean one and the player's own kept; with a stand-in for GitHub, a damaged download, a link and a `..` in the archive, no connection, nothing newer, a stop during the download, an update cut short half way, and one from the quick menu. The upscaler with the real tool up to its first images (a software Vulkan driver, far too slow for all 192) and on one small image; the whole of it with a stand-in that only enlarges; a stop; the words alone. The windows on X11 and on KDE's Wayland. Not on a graphics card.
-- **Not there yet**: adding itself to Steam, a splash.
+- **Not there yet**: a splash.
 
 ## Reused from Links 2004
 - The game repo layout, `build.bat`, and `release.bat` with `d3dcompiler_47.dll` and the C++ runtime bundled.
 - The method: start from the nearest XDK's layout and keep only what is read from this game's code.
 - Later, for goal 2: the UI upscaler, the PC GRAPHICS settings, SMAA/FXAA, the shader cache and precompile list, ultrawide, the quick menu and keyboard and mouse, all from `C:\Links2004-XBERecomp`.
+
+## Add to Steam and Exit Game (30 December 2026)
+The quick menu's last page, UPDATES, is now SYSTEM (the art has eight tubes, so no page could be added): STEAM, the updater's rows and EXIT GAME, which asks first. Windows and native Linux.
+
+- **`src/common/steam.cpp`** adds this copy to Steam as a non-Steam game, brings it up to date or takes it out, as the Linux launcher's `steam.c` does: `userdata/<account>/config/shortcuts.vdf`, the account the one whose `localconfig.vdf` is newest. Steam's folder is in the registry on Windows and under the home folder on Linux. Other entries are copied byte for byte, the list before is kept as `shortcuts.vdf.bak`, and one that does not read as expected is left alone. An entry the player made for this exe is taken over; the name, launch options and collections stay. Under Wine it points to the launcher.
+- **Numbers.** Windows has the launcher's (3248797185), native Linux its own (3825103071), so the launcher's entry and the native one can both be there; the second is then named "Gunvalkyrie (Native)".
+- **`src/common/steam_art.cpp`** is `linux/steam/make.py` in C++: the same five pictures, equal to the script's within 2%. A copy of each is kept in `steam_art` beside the game, and only a picture still equal to its copy is replaced or removed, so the player's own stay. The launcher's SteamGridDB key is left out.
+- **Dialogs in the quick menu** (`QuickDialog`, `quick_menu.h`): a row can open one with its own words and up to three buttons, both of which may change while it is open.
+- **Checked** on Linux in the game with the real game files and a stand-in Steam: add, update, remove, a picture and launch options of the player's, a damaged list, no Steam, and Exit Game. The Windows code was built with MinGW into a small program and run under Wine with a stand-in Steam: add, update, remove, an entry made by hand, a folder with a space and an accent. Not yet in a Visual Studio build or with a real Steam, nor with the game in a disc image.

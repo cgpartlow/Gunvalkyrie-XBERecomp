@@ -110,6 +110,13 @@ struct Confirm {
     int choice = 0;  // the button lit: 0 YES, 1 NO; A, Enter or a click presses it
 };
 Confirm g_confirm;
+// a row's dialog (QuickDialog) while it is up
+struct Shown {
+    const QuickDialog* dialog = nullptr;
+    std::vector<std::string> buttons;
+    int choice = 0;
+};
+Shown g_shown;
 bool g_exit_only = false;  // the menu is only the question whether to leave the game (ExitPrompt)
 uint32_t g_prev = ~0u;
 Clock::time_point g_repeat_at;
@@ -172,7 +179,7 @@ std::vector<Item> Items(int page) {
     int i = 0;
     for (const QuickRow& r : pages[size_t(page)].rows) {
         if (!r.shown || r.shown())
-            out.push_back({r.confirm ? Kind::Action : Kind::Setting, r.label, r.value ? r.value() : std::string(), i, {}, {}});
+            out.push_back({r.confirm || r.dialog ? Kind::Action : Kind::Setting, r.label, r.value ? r.value() : std::string(), i, {}, {}});
         i++;
     }
     return out;
@@ -190,6 +197,7 @@ void Open() {
     g_repeat = 0;
     g_capture = Capture::None;
     g_confirm = {};
+    g_shown = {};
     g_keys_up = true;
     g_open = true;
     LOGR("quick menu: open");
@@ -200,6 +208,7 @@ void Close() {
     g_exit_only = false;
     g_capture = Capture::None;
     g_confirm = {};
+    g_shown = {};
     g_release = true;
     LOGR("quick menu: closed");
 }
@@ -253,7 +262,13 @@ void Accept(const Item& it) {
                              }};
             } else {
                 const QuickRow& r = QuickPages()[size_t(g_page)].rows[size_t(it.index)];
-                g_confirm = {true, r.confirm, r.run};
+                if (r.dialog) {
+                    r.dialog->opened();
+                    g_shown = {r.dialog, r.dialog->buttons(), 0};
+                    LOGR("quick menu: %s", r.label.c_str());
+                } else {
+                    g_confirm = {true, r.confirm, r.run};
+                }
             }
             break;
         default:
@@ -356,18 +371,18 @@ std::vector<skin::Prompt> Footer(const Item* it) {
     return {{pad ? "D-PAD" : "ARROWS", "SELECT AND CHANGE"}, {pad ? "A" : "ENTER", "CHANGE"}, {pad ? "B" : "ESC", "CLOSE"}};
 }
 
-// the question an action asks, or whether to leave the game: the port's other windows' panel (tool_window.h) in the
-// middle of the screen. YES and NO, the lit one pressed by A or Enter; the mouse lights the one it moves onto, and a
-// click presses it
-void DrawConfirm(ImDrawList* dl, float W, float H, float u, Acts& acts) {
+// a question or a dialog: the port's other windows' panel (tool_window.h) in the middle of the screen. The lit button is
+// pressed by A or Enter; the mouse lights the one it moves onto, and a click presses it
+void DrawPanel(ImDrawList* dl, float W, float H, float u, Acts& acts, const std::string& text,
+               const std::vector<std::string>& buttons, int& choice) {
     Motion& m = g_motion;
     m.ask = skin::Ease(m.ask, 1, 18);
     skin::Backdrop(dl, m.ask);
     ToolPanel p;
     p.bar = false;
-    p.text = g_confirm.text;
-    p.buttons = {"YES", "NO"};
-    p.lit = g_confirm.choice;
+    p.text = text;
+    p.buttons = buttons;
+    p.lit = choice;
     float v = u * kQuestionSize;  // a little smaller than those windows, its letters no smaller
     p.letters = 1.14f;
     Box plate{std::floor((W - v * skin::kPanelWide) / 2), std::floor((H - v * skin::kPanelHigh) / 2), 0, 0};
@@ -375,15 +390,20 @@ void DrawConfirm(ImDrawList* dl, float W, float H, float u, Acts& acts) {
     ToolPlaces at = ToolLayout(p, plate, v);
     ImVec2 mouse = ImGui::GetIO().MousePos, by = ImGui::GetIO().MouseDelta;
     bool click = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < int(at.buttons.size()); i++) {
         if (!at.buttons[size_t(i)].Has(mouse)) continue;
-        if (click || by.x != 0 || by.y != 0) g_confirm.choice = p.lit = i;
+        if (click || by.x != 0 || by.y != 0) choice = p.lit = i;
         if (click) acts.accept = true;
     }
     int from = dl->VtxBuffer.Size;
     DrawToolStill(dl, p, plate, v);
     DrawToolLive(dl, p, plate, v);
     skin::FadeFrom(dl, from, m.ask, (1 - m.ask) * u * 1.5f);
+}
+
+// the question an action asks, or whether to leave the game
+void DrawConfirm(ImDrawList* dl, float W, float H, float u, Acts& acts) {
+    DrawPanel(dl, W, H, u, acts, g_confirm.text, {"YES", "NO"}, g_confirm.choice);
 }
 
 // Draws the menu and takes the mouse's part of the input, which needs to know where things are
@@ -396,7 +416,7 @@ void Draw(std::vector<Item>& items, Acts& acts) {
         DrawConfirm(dl, W, H, u, acts);
         return;
     }
-    bool asking = g_confirm.open;  // as the frame began: a click that asks is not also the answer
+    bool asking = g_confirm.open || g_shown.dialog;  // as the frame began: a click that asks is not also the answer
     bool busy = asking || g_capture != Capture::None;  // a click or the wheel is not for the rows (it may be the key a binding gets)
     bool moved = !busy && (io.MouseDelta.x != 0 || io.MouseDelta.y != 0);
     bool clicked = !busy && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
@@ -598,6 +618,7 @@ void Draw(std::vector<Item>& items, Acts& acts) {
     skin::FadeFrom(dl, all, m.open, (1 - m.open) * u * 1.5f);
 
     if (asking && g_confirm.open) DrawConfirm(dl, W, H, u, acts);  // the question an action asks first
+    if (asking && g_shown.dialog) DrawPanel(dl, W, H, u, acts, g_shown.dialog->text(), g_shown.buttons, g_shown.choice);
 }
 
 // the controllers' buttons held now, by source, any of them
@@ -648,8 +669,25 @@ void Frame() {
         }
         acts = {};
     }
+    if (g_shown.dialog) {  // its buttons as they are now, the first of new ones lit
+        std::vector<std::string> buttons = g_shown.dialog->buttons();
+        if (buttons != g_shown.buttons) g_shown.buttons = buttons, g_shown.choice = 0;
+    }
+    const bool shown = g_shown.dialog != nullptr;  // as the frame began: a click that opens it is not also its answer
     Draw(items, acts);
     if (g_capture != Capture::None) return;
+    if (shown) {
+        const int buttons = int(g_shown.buttons.size()), by = acts.side ? acts.side : acts.row;
+        if (buttons && by) g_shown.choice = std::clamp(g_shown.choice + (by < 0 ? -1 : 1), 0, buttons - 1);
+        if (acts.back) {
+            g_shown = {};
+        } else if (acts.accept && buttons) {
+            const std::string button = g_shown.buttons[size_t(g_shown.choice)];
+            LOGR("quick menu: %s", button.c_str());
+            if (!g_shown.dialog->press(button)) g_shown = {};
+        }
+        return;
+    }
     if (g_confirm.open) {
         // left and right (or up and down) move between YES and NO; A presses the lit one, B is NO
         if (acts.side) g_confirm.choice = acts.side < 0 ? 0 : 1;

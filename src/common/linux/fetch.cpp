@@ -44,7 +44,7 @@ struct Curl {
         ready = find(global_init, "curl_global_init") && find(easy_init, "curl_easy_init") &&
                 find(setopt, "curl_easy_setopt") && find(perform, "curl_easy_perform") &&
                 find(getinfo, "curl_easy_getinfo") && find(cleanup, "curl_easy_cleanup") && global_init(3) == 0;
-        if (!ready) LOGW("downloads: libcurl was not found on this system");
+        if (!ready) LOGR("downloads: libcurl was not found on this system");
     }
 };
 
@@ -98,7 +98,7 @@ bool Fetch(const wchar_t* address, std::vector<uint8_t>& out, const std::atomic<
     curl.cleanup(c);
     if (cancelled) return false;
     if (result || status != 200) {
-        LOGW("downloads: %s: %s (%d, status %ld)", url.c_str(), error, result, status);
+        LOGR("downloads: %s: %s (%d, status %ld)", url.c_str(), error, result, status);
         return false;
     }
     return length < 0 || out.size() == size_t(length);

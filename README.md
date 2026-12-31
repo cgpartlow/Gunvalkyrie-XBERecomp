@@ -167,7 +167,17 @@ This download is the game as a Linux program. It is new and experimental: if it 
 2. Put your game files in the `assets` folder, as on Windows, or choose them when the game asks.
 3. Run `Gunvalkyrie`. The first start compiles the game's code, which takes a minute or two.
 
-It draws with Vulkan alone and needs a graphics card with Vulkan 1.3, and Ubuntu 22.04, Debian 12 or newer (glibc 2.35). From 1.0.3 it updates itself and builds the upscaled UI, as on Windows; both download through the system's libcurl, which nearly every distribution has. It doesn't add itself to Steam yet: add `Gunvalkyrie` there as a non-Steam game.
+It draws with Vulkan alone and needs a graphics card with Vulkan 1.3, and Ubuntu 22.04, Debian 12 or newer (glibc 2.35). From 1.0.3 it updates itself and builds the upscaled UI, as on Windows; both download through the system's libcurl, which nearly every distribution has. To play it in Gaming Mode, see [Add to Steam](#add-to-steam).
+
+### Add to Steam
+From 1.0.3, on Windows and with Linux Native: open the quick menu (**F1**, or **Back + Start**), go to **SYSTEM > STEAM** and choose **ADD**. Restart Steam to see the game in your library. If it isn't there, close Steam completely, start the game from its folder and add it again.
+
+- Its artwork is made on your PC from your own copy of the game. Artwork you have set yourself is kept.
+- If you move the game to another folder, start it there and choose **UPDATE**.
+- **REMOVE** takes the game out again.
+- Your other non-Steam games are left as they are, and the list as it was is kept beside it as `shortcuts.vdf.bak`.
+
+With Linux Proton, use the launcher's **STEAM** tab instead. On Linux, Steam installed as a Flatpak is not supported.
 
 ### Your Saves
 Saves are in the `saves` folder beside the game. Copy that folder to back them up or take them to another PC.
@@ -210,7 +220,7 @@ Press **F1**, or **Back + Start** on a controller, at any time, or choose **PC G
 | **KEYS** | The keyboard's and mouse's bindings: two keys (or mouse buttons, or the wheel) for each of the controller's buttons and stick directions, and for the quick menu |
 | **BUTTONS** | The controller's buttons swapped round: which of its buttons each of the game's buttons comes from |
 | **DEBUG** | Stage select, god mode, water ripples |
-| **UPDATES** | Check for new versions at startup or now, and install one |
+| **SYSTEM** | Add the game to Steam, check for new versions at startup or now, install one, exit the game |
 
 A controller, the keyboard (arrows, Enter, Q and E for the pages, Esc to close) or the mouse works it, and every change is applied and saved at once. The game stands still while it is open (paused, still drawn behind the menu) and gets no input, nor after it closes until every button and key is let go.
 
@@ -284,7 +294,7 @@ The first time you start a release, it asks whether to check for new versions wh
 
 An update is checked against the SHA-256 GitHub lists for it before anything is touched, then replaces the port's files and starts the game again. Your saves, settings, game files, textures and shader lists are kept, and if a file can't be replaced the old version is put back. The new version may then prepare the game's code once, as on the first start. Pre-releases are never offered.
 
-**UPDATES** in the quick menu turns the check on or off (**CHECK AT STARTUP**), checks at once (**CHECK NOW**) and installs what it found. Versions up to 0.9.9, and Linux Native up to 1.0.2, have no updater: get the next one from the releases page by hand.
+**SYSTEM** in the quick menu turns the check on or off (**CHECK FOR UPDATES AT STARTUP**), checks at once (**CHECK FOR UPDATES**) and installs what it found. Versions up to 0.9.9, and Linux Native up to 1.0.2, have no updater: get the next one from the releases page by hand.
 
 </details>
 
