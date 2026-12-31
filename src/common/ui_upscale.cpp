@@ -1,6 +1,6 @@
 // The UI upscaler (ui_upscale.h), as the Links 2004 port's: a small window over a worker thread that
 // 1. makes sure Real-ESRGAN ncnn-vulkan is in tools\realesrgan\ beside the exe, downloading its official Windows
-//    release from GitHub once (asked first; checked against the release's SHA-256) and keeping the exe, its OpenMP
+//    or Linux release from GitHub once (asked first; checked against the release's SHA-256) and keeping the exe, its OpenMP
 //    runtime, the realesrgan-x4plus-anime model and realesrgan-x4plus's network description; and that the HDcube4
 //    Digital model is there (EnsureColourModel), downloaded from its author's GitHub the same way and its weights
 //    laid out for ncnn on this PC, the original file kept as it was;
@@ -37,7 +37,17 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#ifdef _WIN32
 #include <objbase.h>
+#else
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/prctl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include "platform/linux/linux_host.h"
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -76,18 +86,31 @@ namespace {
 
 namespace fs = std::filesystem;
 
-// Real-ESRGAN v0.2.5.0's ncnn-vulkan build for Windows (MIT), as published on its GitHub release page
+// Real-ESRGAN v0.2.5.0's ncnn-vulkan build (MIT), as published on its GitHub release page
+#ifdef _WIN32
 const wchar_t kReleaseUrl[] =
     L"https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-windows.zip";
 const char kReleaseSha256[] = "abc02804e17982a3be33675e4d471e91ea374e65b70167abc09e31acb412802d";
 constexpr uint32_t kReleaseBytes = 45474481;
+const char kToolName[] = "realesrgan-ncnn-vulkan.exe";
+#else
+const wchar_t kReleaseUrl[] =
+    L"https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesrgan-ncnn-vulkan-20220424-ubuntu.zip";
+const char kReleaseSha256[] = "e5aa6eb131234b87c0c51f82b89390f5e3e642b7b70f2b9bbe95b6a285a40c96";
+constexpr uint32_t kReleaseBytes = 46931474;
+const char kToolName[] = "realesrgan-ncnn-vulkan";
+#endif
 const char kAnimeModel[] = "realesrgan-x4plus-anime";
 constexpr uint32_t kScale = 4;
 // the files kept from the release: the exe, its OpenMP runtime, the anime model's two files and the network of
 // realesrgan-x4plus, which HDcube4Digital shares
-const char* const kKeep[] = {"realesrgan-ncnn-vulkan.exe", "vcomp140.dll", "models/realesrgan-x4plus-anime.param",
-                             "models/realesrgan-x4plus-anime.bin", "models/realesrgan-x4plus.param",
-                             "README_windows.md"};
+const char* const kKeep[] = {kToolName, "models/realesrgan-x4plus-anime.param", "models/realesrgan-x4plus-anime.bin",
+                             "models/realesrgan-x4plus.param",
+#ifdef _WIN32
+                             "vcomp140.dll", "README_windows.md"};
+#else
+                             "README_ubuntu.md"};
+#endif
 
 // HDcube4Digital-A by Venomalia (github.com/Venomalia/HDcube, its own licence: use and redistribution of the original
 // file allowed, the upscaled images free of any claim), pinned to the commit it was checked at. Its .pth is a
@@ -135,11 +158,20 @@ const char kWordsDone[] = "words.txt";
 constexpr int kPicturesVersion = 1;
 // on the command line of a game started again once its words were drawn: not again in this run, whatever came of it
 // (words.txt may not have been written: a folder that is read only, a full disk)
+#ifdef _WIN32
 const wchar_t kWordsTried[] = L"--words-tried";
+#else
+const char kWordsTried[] = "--words-tried";
+void CoInitializeEx(void*, int) {}  // its images are read and written without Windows' codecs
+void CoUninitialize() {}
+constexpr int COINIT_MULTITHREADED = 0;
+#endif
 
 // ---- the window and what the worker tells it ----
 
+#ifdef _WIN32
 constexpr UINT kFinished = WM_APP + 1;
+#endif
 
 int64_t NowMs() {
     using namespace std::chrono;
@@ -155,7 +187,11 @@ struct Ui {
     int step_from = 0;       // under lock: the bar where the step began
     int64_t step_start = 0;  // under lock: when it began
     std::atomic<bool> cancelled{false};
+#ifdef _WIN32
     std::atomic<HANDLE> child{nullptr};  // the upscaler while it runs, ended by a stop
+#else
+    std::atomic<pid_t> child{0};
+#endif
     bool words = false;                  // only the words are drawn, over images that are there
     FILE* log = nullptr;
 };
@@ -191,8 +227,6 @@ void Progress(int permille) {
 // a question or a message over the window, from the worker
 int Ask(const wchar_t* text, UINT flags) { return ToolMessage(g.window, text, flags); }
 
-std::wstring Widen(const std::string& s) { return std::wstring(s.begin(), s.end()); }
-
 bool ReadHostFile(const fs::path& p, std::vector<uint8_t>& out) {
     std::ifstream f(p, std::ios::binary);
     if (!f) return false;
@@ -213,7 +247,7 @@ bool WriteHostFile(const fs::path& p, const std::vector<uint8_t>& bytes) {
 bool ToolReady() {
     std::error_code ec;
     for (const char* f : kKeep)
-        if (std::strcmp(f, "README_windows.md") && !fs::exists(ToolDir() / f, ec)) return false;
+        if (std::strncmp(f, "README", 6) && !fs::exists(ToolDir() / f, ec)) return false;
     return true;
 }
 
@@ -259,6 +293,10 @@ bool EnsureTool() {
                 std::vector<uint8_t> bytes;
                 if (zip::Extract(zip, e, bytes) && WriteHostFile(ToolDir() / e.name, bytes)) kept++;
             }
+#ifndef _WIN32
+    std::error_code ec;
+    fs::permissions(ToolDir() / kToolName, fs::perms(0755), ec);
+#endif
     Log("Real-ESRGAN downloaded, sha256 %s, %d files kept in %s", sha.c_str(), kept, ToolDir().string().c_str());
     return ToolReady();
 }
@@ -545,17 +583,13 @@ size_t CountPng(const fs::path& dir) {
     return n;
 }
 
-bool Upscale(const char* set, const char* model, const std::wstring& label, int from, int to) {
-    fs::path in = WorkDir() / set, out = WorkDir() / (std::string(set) + "_x4");
-    size_t count = CountPng(in);
-    if (!count) return true;
-    std::error_code ec;
-    fs::create_directories(out, ec);
-    Status(label, from);
-    std::wstring command = L"\"" + (ToolDir() / "realesrgan-ncnn-vulkan.exe").wstring() + L"\" -i \"" + in.wstring() +
-                           L"\" -o \"" + out.wstring() + L"\" -n " + Widen(model) + L" -s " +
+// the tool over a folder of images, waiting called every quarter of a second; false when it did not start
+#ifdef _WIN32
+bool RunTool(const fs::path& in, const fs::path& out, const std::string& model, const fs::path& log_path,
+             const std::function<void()>& waiting, unsigned long& code) {
+    std::wstring command = L"\"" + (ToolDir() / kToolName).wstring() + L"\" -i \"" + in.wstring() +
+                           L"\" -o \"" + out.wstring() + L"\" -n " + std::wstring(model.begin(), model.end()) + L" -s " +
                            std::to_wstring(kScale) + L" -f png -m models";
-    fs::path log_path = ToolDir() / (std::string("realesrgan_") + set + ".log");
     SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
     HANDLE log = CreateFileW(log_path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, &sa, CREATE_ALWAYS, 0, nullptr);
     STARTUPINFOW si{};
@@ -572,13 +606,63 @@ bool Upscale(const char* set, const char* model, const std::wstring& label, int 
         return false;
     }
     g.child = pi.hProcess;
-    while (WaitForSingleObject(pi.hProcess, 250) == WAIT_TIMEOUT)
-        Progress(from + int(uint64_t(to - from) * std::min(CountPng(out), count) / count));
-    DWORD code = 1;
+    while (WaitForSingleObject(pi.hProcess, 250) == WAIT_TIMEOUT) waiting();
     GetExitCodeProcess(pi.hProcess, &code);
     g.child = nullptr;
     CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
+    return true;
+}
+void StopTool() {
+    if (HANDLE child = g.child.load()) TerminateProcess(child, 1);
+}
+#else
+bool RunTool(const fs::path& in, const fs::path& out, const std::string& model, const fs::path& log_path,
+             const std::function<void()>& waiting, unsigned long& code) {
+    const std::string tool = (ToolDir() / kToolName).string(), dir = ToolDir().string(), from = in.string(), to = out.string(),
+                      scale = std::to_string(kScale), log_name = log_path.string();
+    const char* const argv[] = {tool.c_str(), "-i", from.c_str(), "-o", to.c_str(), "-n", model.c_str(), "-s", scale.c_str(),
+                                "-f", "png", "-m", "models", nullptr};
+    const pid_t child = fork();
+    if (child == 0) {
+        prctl(PR_SET_PDEATHSIG, SIGKILL);  // it ends with the thread that started it, which waits for it
+        int log = open(log_name.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (log >= 0) dup2(log, 1), dup2(log, 2);
+        if (chdir(dir.c_str())) _exit(127);
+        execv(tool.c_str(), const_cast<char* const*>(argv));
+        _exit(127);
+    }
+    if (child < 0) {
+        Log("realesrgan-ncnn-vulkan did not start (%s)", std::strerror(errno));
+        return false;
+    }
+    g.child = child;
+    if (g.cancelled) kill(child, SIGKILL);
+    int status = 0;
+    while (waitpid(child, &status, WNOHANG) == 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        waiting();
+    }
+    g.child = 0;
+    code = WIFEXITED(status) ? (unsigned long)WEXITSTATUS(status) : 128ul + (unsigned long)WTERMSIG(status);
+    return true;
+}
+void StopTool() {
+    if (pid_t child = g.child.load()) kill(child, SIGKILL);
+}
+#endif
+
+bool Upscale(const char* set, const char* model, const std::wstring& label, int from, int to) {
+    fs::path in = WorkDir() / set, out = WorkDir() / (std::string(set) + "_x4");
+    size_t count = CountPng(in);
+    if (!count) return true;
+    std::error_code ec;
+    fs::create_directories(out, ec);
+    Status(label, from);
+    fs::path log_path = ToolDir() / (std::string("realesrgan_") + set + ".log");
+    unsigned long code = 1;
+    auto waiting = [&] { Progress(from + int(uint64_t(to - from) * std::min(CountPng(out), count) / count)); };
+    if (!RunTool(in, out, model, log_path, waiting, code)) return false;
     size_t made = CountPng(out);
     Log("%s: %u of %u images upscaled with %s, exit code %lu (its output: %s)", set, unsigned(made), unsigned(count),
         model, code, log_path.string().c_str());
@@ -912,6 +996,15 @@ app::ProgressView View() {
     return v;
 }
 
+// asked to stop, from the window: the worker sees it, ends the upscaler and finishes; the game starts as it was
+void AskToStop(void* window) {
+    const wchar_t* question = L"Cancel upscaling? You can start it again from the quick menu (F1).";
+    if (g.cancelled || ToolMessage(window, question, MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+    g.cancelled = true;
+    StopTool();
+}
+
+#ifdef _WIN32
 LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_TIMER:
@@ -931,14 +1024,9 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case kFinished:
             DestroyWindow(hwnd);
             return 0;
-        case WM_CLOSE: {  // the worker sees it, ends the upscaler and finishes; the game starts as it was
-            const wchar_t* question = L"Cancel upscaling? You can start it again from the quick menu (F1).";
-            if (!g.cancelled && ToolMessage(hwnd, question, MB_YESNO | MB_ICONQUESTION) == IDYES) {
-                g.cancelled = true;
-                if (HANDLE child = g.child.load()) TerminateProcess(child, 1);
-            }
+        case WM_CLOSE:
+            AskToStop(hwnd);
             return 0;
-        }
         case WM_DESTROY:
             kToolWindows.close(hwnd);
             PostQuitMessage(0);
@@ -983,6 +1071,20 @@ void StartGame() {
         CloseHandle(pi.hThread);
     }
 }
+bool HasArgument(const wchar_t* name) { return std::wcsstr(GetCommandLineW(), name) != nullptr; }
+#else
+// in this same process
+void StartGame() {
+    std::vector<std::string> args;
+    if (g.words) {
+        args = linuxhost::Args();
+        args.push_back(kWordsTried);
+    }
+    linuxhost::Restart(args);
+}
+bool HasArgument(const char* name) { return linuxhost::HasArg(name); }
+[[noreturn]] void ExitProcess(int code) { std::_Exit(code); }
+#endif
 
 }  // namespace
 
@@ -995,14 +1097,18 @@ bool MenuTypefaceBuilt() {
 
 bool WordsWanted() {
     std::error_code ec;
-    if (std::wcsstr(GetCommandLineW(), kWordsTried)) return false;
+    if (HasArgument(kWordsTried)) return false;
     if (!app::Get().generated_textures || !UpscaledUiBuilt()) return false;  // off: when it is on again
     const Done done = ReadDone(FontDir());
     if (done.pictures < kPicturesVersion) return true;
     return done.words < kWordsVersion && !FontsDir().empty() && fs::exists(FontsDir() / kWordsTypeface, ec);
 }
 
-bool UpscaleUiAsked() { return std::wcsstr(GetCommandLineW(), L"--upscale-ui") != nullptr; }
+#ifdef _WIN32
+bool UpscaleUiAsked() { return HasArgument(L"--upscale-ui"); }
+#else
+bool UpscaleUiAsked() { return HasArgument("--upscale-ui"); }
+#endif
 
 bool UpscaledUiBuilt() {
     std::error_code ec;
@@ -1011,6 +1117,13 @@ bool UpscaledUiBuilt() {
     return false;
 }
 
+#ifndef _WIN32
+bool StartUiUpscale() {
+    LOGR("ui upscale: the game closes and starts again as the tool");
+    linuxhost::CloseAndRestart({"--upscale-ui", "--relaunched"});
+    return true;
+}
+#else
 bool StartUiUpscale() {
     wchar_t exe[MAX_PATH];
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
@@ -1028,6 +1141,7 @@ bool StartUiUpscale() {
     PostMessageW(static_cast<HWND>(app::Window()), WM_CLOSE, 0, 0);
     return true;
 }
+#endif
 
 void RunUiUpscale(bool words) {
     std::error_code ec;
@@ -1037,8 +1151,11 @@ void RunUiUpscale(bool words) {
     if (words) Log("drawing the words of the images in %s", OutDir().string().c_str());
     else Log("upscaling the UI %ux into %s", kScale, OutDir().string().c_str());
     input::Init();  // the questions take a controller
-    MakeWindow();
     Outcome outcome = Outcome::Failed;
+#ifndef _WIN32
+    RunToolJob(View, [&outcome] { outcome = g.words ? WorkWords() : Work(); }, AskToStop);
+#else
+    MakeWindow();
     std::thread worker([&outcome] {
         outcome = g.words ? WorkWords() : Work();
         PostMessageW(g.window, kFinished, 0, 0);
@@ -1049,6 +1166,7 @@ void RunUiUpscale(bool words) {
         DispatchMessageW(&msg);
     }
     worker.join();
+#endif
     Log("%s", outcome == Outcome::Done ? "done" : outcome == Outcome::Cancelled ? "cancelled" : "failed");
     if (g.log) std::fclose(g.log);
     logx::Flush();

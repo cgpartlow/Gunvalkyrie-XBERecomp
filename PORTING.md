@@ -363,7 +363,13 @@ Two single frames, the same in 1.0.0 and 1.0.1 with Direct3D 12 (both releases r
 - **Older distributions** (`platform/linux/old_glibc.cpp`): built on Ubuntu 24.04 it needed glibc 2.38 and libstdc++ 13, and did not start on Ubuntu 22.04 or Debian 12. The 14 functions behind that are bound to their old versions, SDL uses its own `strlcpy` family, and `release_linux.sh` stops if anything needs more than glibc 2.35 or GLIBCXX_3.4.30. Checked with Ubuntu 22.04's own C libraries: every symbol is found and it runs up to opening a window; the whole game was not run there.
 - **On a Steam Deck** (30 December 2026, SteamOS, its desktop): it starts, sets itself up and runs.
 - **Not checked**: other graphics cards, HDR, several monitors, long play.
-- **Not there yet**: the updater (the quick menu's UPDATES shows the version alone), BUILD UPSCALED UI (images made on Windows work when copied to `textures/generated`), a splash.
+- **The updater and the UI upscaler** (30 December 2026) are Windows' own files, `update.cpp` and `ui_upscale.cpp`, with the parts that differ side by side in them:
+  - Downloads go through the system's libcurl, opened as the first is asked for (`src/common/linux/fetch.cpp`), so the game starts without one. HTTPS alone, redirects too.
+  - The updater takes the release's `.tar.gz` with `Gunvalkyrie` and `Linux-Native` in its name (`IsOurs`), whatever version is in it: keep both words. `tar_read.cpp` reads it in memory and refuses links and anything but files and folders. The lock is `logs/update.lock`.
+  - A restart is the same process again (`linuxhost::Restart`), by the path the program had at its start: `/proc/self/exe` follows the old program into `update/old`. From the game it waits for the window to close (`CloseAndRestart`).
+  - The upscaler is Real-ESRGAN's own Linux build of the same version. A question from its working thread is asked by the window's thread (`AnswerJob` in `tool_window.cpp`), as SDL's windows want.
+  - Checked: an update from a build named 1.0.1 to the real 1.0.2 from GitHub, every file then as in a clean one and the player's own kept; with a stand-in for GitHub, a damaged download, a link and a `..` in the archive, no connection, nothing newer, a stop during the download, an update cut short half way, and one from the quick menu. The upscaler with the real tool up to its first images (a software Vulkan driver, far too slow for all 192) and on one small image; the whole of it with a stand-in that only enlarges; a stop; the words alone. The windows on X11 and on KDE's Wayland. Not on a graphics card.
+- **Not there yet**: adding itself to Steam, a splash.
 
 ## Reused from Links 2004
 - The game repo layout, `build.bat`, and `release.bat` with `d3dcompiler_47.dll` and the C++ runtime bundled.

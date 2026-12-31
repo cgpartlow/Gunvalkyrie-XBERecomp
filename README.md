@@ -167,7 +167,7 @@ This download is the game as a Linux program. It is new and experimental: if it 
 2. Put your game files in the `assets` folder, as on Windows, or choose them when the game asks.
 3. Run `Gunvalkyrie`. The first start compiles the game's code, which takes a minute or two.
 
-It draws with Vulkan alone and needs a graphics card with Vulkan 1.3, and Ubuntu 22.04, Debian 12 or newer (glibc 2.35). It doesn't update itself, add itself to Steam or build the upscaled UI yet. A UI built on Windows works: copy its `textures/generated` folder over. Its source is on the [native-linux](../../tree/native-linux) branch.
+It draws with Vulkan alone and needs a graphics card with Vulkan 1.3, and Ubuntu 22.04, Debian 12 or newer (glibc 2.35). From 1.0.3 it updates itself and builds the upscaled UI, as on Windows; both download through the system's libcurl, which nearly every distribution has. It doesn't add itself to Steam yet: add `Gunvalkyrie` there as a non-Steam game.
 
 ### Your Saves
 Saves are in the `saves` folder beside the game. Copy that folder to back them up or take them to another PC.
@@ -284,7 +284,7 @@ The first time you start a release, it asks whether to check for new versions wh
 
 An update is checked against the SHA-256 GitHub lists for it before anything is touched, then replaces the port's files and starts the game again. Your saves, settings, game files, textures and shader lists are kept, and if a file can't be replaced the old version is put back. The new version may then prepare the game's code once, as on the first start. Pre-releases are never offered.
 
-**UPDATES** in the quick menu turns the check on or off (**CHECK AT STARTUP**), checks at once (**CHECK NOW**) and installs what it found. Versions up to 0.9.9 have no updater: get the next one from the releases page by hand.
+**UPDATES** in the quick menu turns the check on or off (**CHECK AT STARTUP**), checks at once (**CHECK NOW**) and installs what it found. Versions up to 0.9.9, and Linux Native up to 1.0.2, have no updater: get the next one from the releases page by hand.
 
 </details>
 

@@ -19,6 +19,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -565,8 +566,45 @@ void RunToolJob(const std::function<app::ProgressView()>& view, const std::funct
 }
 
 #else
-// Native Linux build: the same panels in SDL's windows (platform/linux/linux_host.h RunPanel), on the main thread
+// Native Linux build: the same panels in SDL's windows (platform/linux/linux_host.h RunPanel), on the main thread. A
+// job's own questions wait for that thread to ask them (RunToolJob)
+namespace {
+struct Asked {
+    const wchar_t* text;
+    uint32_t flags;
+    int answer = 0;
+    bool done = false;
+};
+std::mutex g_asked_lock;
+std::condition_variable g_answered;
+Asked* g_asked = nullptr;   // under g_asked_lock: the job's question, until it is answered
+bool g_job_window = false;  // under g_asked_lock: a job's window is there to ask it
+
+void AnswerJob(SDL_Window* window) {
+    Asked* asked;
+    {
+        std::lock_guard<std::mutex> l(g_asked_lock);
+        asked = std::exchange(g_asked, nullptr);
+    }
+    if (!asked) return;
+    int answer = ToolMessage(window, asked->text, asked->flags);
+    std::lock_guard<std::mutex> l(g_asked_lock);
+    asked->answer = answer;
+    asked->done = true;
+    g_answered.notify_all();
+}
+}  // namespace
+
 int ToolMessage(void* owner, const wchar_t* text, uint32_t flags) {
+    if (!SDL_IsMainThread()) {
+        std::unique_lock<std::mutex> l(g_asked_lock);
+        if (g_job_window) {
+            Asked asked{text, flags};
+            g_asked = &asked;
+            g_answered.wait(l, [&] { return asked.done; });
+            return asked.answer;
+        }
+    }
     bool question = (flags & 0xF) == MB_YESNO, done = false;
     int answer = question ? IDNO : IDOK;
     ToolPanel panel;
@@ -636,12 +674,19 @@ void RunToolJob(const std::function<app::ProgressView()>& view, const std::funct
     SDL_Window* window = linuxhost::OpenPanel(w, h, nullptr);
     if (!window) return work();  // unseen, but done
     std::atomic<bool> done{false};
+    {
+        std::lock_guard<std::mutex> l(g_asked_lock);
+        g_job_window = true;
+    }
     std::thread worker([&] {
         work();
         done = true;
     });
     linuxhost::PanelEvents on;
-    on.tick = [&] { PaintProgress(window, view()); };
+    on.tick = [&] {
+        PaintProgress(window, view());
+        AnswerJob(window);
+    };
     on.drag = [&](int x, int y) { return HitProgress(window, x, y, view()) == app::WindowHit::Drag; };
     on.move = [](int x, int y) { g_mouse = {x, y}; };
     on.click = [&](int x, int y) {
@@ -653,6 +698,10 @@ void RunToolJob(const std::function<app::ProgressView()>& view, const std::funct
     on.close = [&] { close(window); };
     linuxhost::RunPanel(window, on, [&] { return done.load(); });
     worker.join();
+    {
+        std::lock_guard<std::mutex> l(g_asked_lock);
+        g_job_window = false;
+    }
     CloseProgress(window);
     SDL_DestroyWindow(window);
 }

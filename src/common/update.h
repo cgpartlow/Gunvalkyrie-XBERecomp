@@ -33,6 +33,6 @@ struct Release {
     std::string url, sha256;
     uint32_t bytes = 0;
 };
-bool ReadRelease(const std::string& json, Release& out);  // GitHub's answer; false when it has no zip this can use
+bool ReadRelease(const std::string& json, Release& out);  // GitHub's answer; false when it has no download this can use
 
 }  // namespace gv

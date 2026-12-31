@@ -478,10 +478,8 @@ const std::vector<QuickPage>& QuickPages() {
           Toggle("ASYNC SHADERS", AsyncShaders, StepAsyncShaders),
           Toggle("UPSCALED UI", UpscaledUi, StepUpscaledUi),
           {"UI FONT", UiFont, StepUiFont},
-#ifdef _WIN32  // not on Linux yet
           {"BUILD UPSCALED UI", BuildUi, StepNothing,
            "Close the game and build the upscaled UI? The game will restart when it's done. Unsaved progress will be lost.", RunBuildUi},
-#endif
           Toggle("REPLACEMENT TEXTURES", CustomTextures, StepCustomTextures),
           Toggle("DUMP TEXTURES", DumpTextures, StepDumpTextures),
           {"DUMP FORMAT", DumpFormat, StepDumpFormat}}},
@@ -505,7 +503,6 @@ const std::vector<QuickPage>& QuickPages() {
           {"TO PLAY IT", StageHow, StepNothing},
           Toggle("GOD MODE", GodModeOn, StepGodMode),
           {"WATER RIPPLES", WaterRipples, StepWaterRipples}}},
-#ifdef _WIN32  // not on Linux yet
         {"UPDATES",
          {Toggle("CHECK AT STARTUP", CheckUpdates, StepCheckUpdates),
           {"CHECK NOW", UpdateState, StepCheckNow},
@@ -513,9 +510,6 @@ const std::vector<QuickPage>& QuickPages() {
            "Close the game and update? Unsaved progress will be lost.",
            InstallUpdate, UpdateAvailable},
           {"THIS VERSION", ThisVersion, StepNothing}}},
-#else
-        {"UPDATES", {{"THIS VERSION", ThisVersion, StepNothing}}},
-#endif
     };
     return pages;
 }

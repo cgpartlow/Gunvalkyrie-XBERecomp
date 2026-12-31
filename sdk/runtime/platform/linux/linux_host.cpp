@@ -225,9 +225,7 @@ bool HasArg(const char* name) {
 
 void Restart(std::vector<std::string> args) {
     logx::Flush();
-    std::error_code ec;
-    std::string self = std::filesystem::read_symlink("/proc/self/exe", ec).string();
-    if (self.empty()) self = "/proc/self/exe";
+    std::string self = Exe().string();
     args.insert(args.begin(), self);
     std::vector<char*> argv;
     for (std::string& a : args) argv.push_back(a.data());
