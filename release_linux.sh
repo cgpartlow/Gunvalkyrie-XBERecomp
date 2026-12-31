@@ -1,6 +1,6 @@
 #!/bin/bash
 # release_linux.sh <LLVM folder> [version] [lists folder]: builds the native Linux version and packs it as release.bat packs the Windows
-# one, into Gunvalkyrie-XBERecomp-Linux-Native.tar.gz. No game files are needed to build it, and neither they nor the game's code
+# one, into Gunvalkyrie-XBERecomp-Linux-Native.v<version>.tar.gz. No game files are needed to build it, and neither they nor the game's code
 # are in it: each player's PC builds that from its own copy on the first start.
 #
 # <LLVM folder> has the bin/clang and bin/lld that build it there, which must run on any distribution: the ones from
@@ -65,6 +65,7 @@ done
 if find "$PACK" \( -iname '*.xbe' -o -iname '*.iso' -o -name 'x86_recomp*' -o -name "$NAME.so" \) | grep .; then
     echo "game files in the package"; exit 1
 fi
-tar -C out/linux-release -czf "$NAME-XBERecomp-Linux-Native.tar.gz" "$NAME"
+PACKED="$NAME-XBERecomp-Linux-Native.v$VERSION.tar.gz"
+tar -C out/linux-release -czf "$PACKED" "$NAME"
 echo
-echo "  $NAME-XBERecomp-Linux-Native.tar.gz is ready ($(du -h "$NAME-XBERecomp-Linux-Native.tar.gz" | cut -f1)): no game files or game code are in it."
+echo "  $PACKED is ready ($(du -h "$PACKED" | cut -f1)): no game files or game code are in it."

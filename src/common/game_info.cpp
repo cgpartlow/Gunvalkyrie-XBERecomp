@@ -33,6 +33,7 @@ extern bool g_adx_lock;           // adx_lock.cpp
 extern bool g_late_stop_faded_only;  // sound_fades.cpp
 extern bool g_smooth_ripples;     // water.cpp, quick_settings.cpp: DEBUG > WATER RIPPLES
 extern bool g_skip_logos;         // logos.cpp, quick_settings.cpp: DISPLAY > SKIP LOGOS
+extern bool g_slide_stops;        // wipe.cpp
 extern uint32_t g_mouse_sensitivity;  // controls.cpp, quick_settings.cpp: CONTROLS > MOUSE SENSITIVITY
 extern bool g_invert_mouse_y;         // controls.cpp, quick_settings.cpp: CONTROLS > INVERT MOUSE Y
 extern uint32_t g_hide_cursor;    // quick_settings.cpp: DISPLAY > MOUSE CURSOR (kCursorAutoHide, Hidden, Shown)
@@ -160,6 +161,7 @@ const app::GameInfo app::kGame = {
                 {"keyboard_strafe", &gv::g_keys_strafe, nullptr},
                 {"ui_typeface", &gv::g_ui_typeface, nullptr},
                 {"skip_logos", &gv::g_skip_logos, nullptr},
+                {"slide_stops", &gv::g_slide_stops, nullptr},
                 {"adx_lock", &gv::g_adx_lock, nullptr},
                 {"late_stop_faded_only", &gv::g_late_stop_faded_only, nullptr},
                 {"smooth_ripples", &gv::g_smooth_ripples, nullptr},
@@ -180,6 +182,7 @@ const app::GameInfo app::kGame = {
     .releases = {},                          // other releases of the xbe the executable runs
     .draws_widescreen = false,               // the game only draws 4:3
     .widens_3d = true,                       // its 3D widened on a wider display, the HUD 4:3 in the middle (game/widescreen.cpp)
+    .letterbox_rows = 84,                    // its cutscenes' bars; a wipe's are 120 or 42 deep on their way
     .logic_rate = 60,                        // a step a frame: paced at 60, frames between drawn by the renderer
     .release = L"North American (NTSC-U)",
     .windows = &gv::kToolWindows,            // the first start's window and its questions in the quick menu's look

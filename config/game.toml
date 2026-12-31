@@ -739,6 +739,12 @@ call = "SkipLogoSmilebit"
 at = 0x00045A47
 call = "SkipLogoCri"
 
+# the loading screens' sideways slide (src/game/wipe.cpp): its halves held at the middle, where a rounding took them
+# past each other for a frame
+[[hook]]
+at = 0x00046069
+call = "SlideStops"
+
 # the quick menu holds the game still (src/game/pause.cpp): the main loop's update left out while it is open
 [[hook]]
 at = 0x000621BB

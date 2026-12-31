@@ -133,9 +133,9 @@ The latest version can be downloaded from the [Releases](../../releases) page. T
 
 | | Download | Best for |
 |---|---|---|
-| **Windows** | `Gunvalkyrie-XBERecomp.v1.0.1.zip` | Windows PCs |
+| **Windows** | `Gunvalkyrie-XBERecomp.v1.0.2.zip` | Windows PCs |
 | **Linux Proton** | `Gunvalkyrie-XBERecomp-Linux-Proton.tar.gz` | Steam Deck and Linux, with every feature. Start here if you're not sure. |
-| **Linux Native** (experimental) | `Gunvalkyrie-XBERecomp-Linux-Native.tar.gz` | Trying the game on Linux without Wine or Proton |
+| **Linux Native** (experimental) | `Gunvalkyrie-XBERecomp-Linux-Native.v1.0.2.tar.gz` | Trying the game on Linux without Wine or Proton |
 
 ### Windows
 1. Extract the zip anywhere you like.
@@ -161,7 +161,7 @@ Not using Steam? **CREATE SHORTCUT** puts the game on your desktop and in your m
 If something goes wrong, the details are in `launcher.log`, beside `Gunvalkyrie`. The launcher needs SDL2, curl, tar and Python 3, and `kdialog` or `zenity` for **CHOOSE...**. Steam installed as a Flatpak is not supported.
 
 ### Linux Native
-`Gunvalkyrie-XBERecomp-Linux-Native.tar.gz` is the game as a Linux program. It is new and experimental: if it gives you trouble, use Linux Proton.
+This download is the game as a Linux program. It is new and experimental: if it gives you trouble, use Linux Proton.
 
 1. Extract it anywhere you can write to.
 2. Put your game files in the `assets` folder, as on Windows, or choose them when the game asks.
@@ -427,6 +427,7 @@ Settings are kept in `settings.toml` beside the exe and can be edited while the 
 | `fps_counter` | `true` or `false` |
 | `hide_cursor` | the mouse cursor over the game: `0` hidden once the mouse is still for 2 seconds (default), `1` always hidden, `2` always shown; it shows while the quick menu is open |
 | `skip_logos` | `true` skips the SEGA, Smilebit and CRI logos at start, `false` plays them (default) |
+| `slide_stops` | `true` stops a loading screen's two halves where they meet (default), `false` lets them slide past each other for a frame first, as the game's own sum has it |
 | `generated_textures` | `true` uses the upscaled UI once built (default), `false` the game's own |
 | `ui_typeface` | `true` the upscaled menu font's letters from its typeface (default), `false` its own |
 | `ui_filter` | `"original"` the HUD, menus and text as the game filters them, sharp texels (default), `"bilinear"` smoothed |

@@ -85,6 +85,7 @@ const app::GameInfo app::kGame = {
     .log = "renderer_test",
     .settings = "renderer_test.toml",
     .widens_3d = true,
+    .letterbox_rows = 84,
     .logic_rate = 60,
 };
 
