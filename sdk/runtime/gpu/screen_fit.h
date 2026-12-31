@@ -64,7 +64,8 @@ Scale ForDraw(const Draw& d, float w, float h);
 bool Bands(const uint8_t* xy, size_t stride, uint32_t n, float w, float h, float& top, float& bottom);
 
 // the end of a frame that drew onto the screen: a frame with bands of the same depth at the top and the bottom is a
-// letterboxed cutscene, and the next is zoomed
+// letterboxed cutscene, and the next is zoomed: at once when they are as deep as GameInfo::letterbox_rows, else once
+// they have stayed that deep for a third of a second
 void EndFrame();
 // the 3D's zoom for this frame, 1 for none
 float Zoom();

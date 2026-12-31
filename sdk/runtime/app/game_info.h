@@ -66,6 +66,8 @@ struct GameInfo {
     // frame is shown in the display's shape and the renderer keeps the title's screen space draws (its HUD, menus
     // and text, made for 640 x 480) 4:3 in the middle, but for passes over the whole screen (fades, screen effects)
     bool widens_3d = false;
+    // the rows of 480 each bar of its letterboxed cutscenes covers, when known (gpu/screen_fit.h); 0 for not
+    float letterbox_rows = 0;
     // a game whose logic takes a step a frame (it speeds up with the frame rate): its frames are paced at this rate
     // whatever the fps cap, and with Settings::frame_interpolation the renderer draws frames between them up to the
     // cap (gpu/render_thread.cpp); 0 paces by the fps cap

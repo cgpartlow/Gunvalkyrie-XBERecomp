@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "app/app.h"
+#include "app/game_info.h"
 
 namespace gpu::fit {
 
@@ -20,6 +21,11 @@ struct Frame {
 Frame g_frame;
 float g_zoom = 1;          // this frame's, from the last that drew
 bool g_letterbox = false;  // ...and whether that one was a letterboxed cutscene
+float g_bar = 0;           // the last frame's bars, in rows of 480, and for how many frames they have been that deep
+uint32_t g_held = 0;
+
+// bars the title does not name (GameInfo::letterbox_rows) are a cutscene's once they have stayed for this many frames
+constexpr uint32_t kHeldFrames = 20;
 
 }  // namespace
 
@@ -115,7 +121,14 @@ void EndFrame() {
     g_frame = {};
     float z = 1;
     float half = (f.bottom - f.top) * 0.5f;
-    bool letterbox = f.top > 0 && f.bottom > 0 && half >= f.h * 0.15f && std::fabs(f.top - (f.h - f.bottom)) <= 4.0f;
+    bool bars = f.top > 0 && f.bottom > 0 && half >= f.h * 0.15f && std::fabs(f.top - (f.h - f.bottom)) <= 4.0f;
+    // bars on the move are a wipe, or a cutscene's opening and closing, each depth there for a frame or two. Taken for
+    // a cutscene, they zoomed the frame after: a loading screen's picture jumped to the full width and back
+    float bar = bars ? f.top * 480.0f / f.h : 0;
+    g_held = bars && std::fabs(bar - g_bar) <= 1.0f ? g_held + 1 : 0;
+    g_bar = bar;
+    const float named = app::kGame.letterbox_rows;
+    bool letterbox = bars && ((named > 0 && std::fabs(bar - named) <= 1.0f) || g_held >= kHeldFrames);
     uint32_t mode = app::Get().cutscene_zoom;
     if (letterbox && mode != app::kCutsceneOff) {
         float fill = f.h * 0.5f / half;  // the picture between the bands the frame's height
