@@ -112,6 +112,152 @@ void Dim(Image& a, int y0, int y1, float k) {
     }
 }
 
+// ---- the words off a screen ----
+
+using Plane = std::vector<float>;
+using Mask = std::vector<uint8_t>;
+
+// each place's sum with those up to r away, across and down
+Plane Spread(Plane v, int w, int r) {
+    const int h = int(v.size()) / w;
+    std::vector<double> sum;
+    auto runs = [&](int from, int n, int step) {
+        sum.assign(size_t(n) + 1, 0);
+        for (int i = 0; i < n; i++) sum[size_t(i) + 1] = sum[size_t(i)] + v[size_t(from + i * step)];
+        for (int i = 0; i < n; i++)
+            v[size_t(from + i * step)] = float(sum[size_t(std::min(i + r + 1, n))] - sum[size_t(std::max(i - r, 0))]);
+    };
+    for (int y = 0; y < h; y++) runs(y * w, w, 1);
+    for (int x = 0; x < w; x++) runs(x, h, w);
+    return v;
+}
+
+Mask Grown(const Mask& m, int w, int r) {
+    const Plane sums = Spread(Plane(m.begin(), m.end()), w, r);
+    Mask out(m.size());
+    for (size_t i = 0; i < m.size(); i++) out[i] = sums[i] > 0.5f;
+    return out;
+}
+
+// the gaps from what is round them: averages of ever larger squares, then smoothed. None may be at the plane's edges
+Plane Filled(const Plane& p, const Mask& gaps, int w) {
+    struct Level {
+        Plane sum, count;
+        int w, h;
+    };
+    std::vector<Level> levels(1, {p, Plane(p.size(), 1.0f), w, int(p.size()) / w});
+    for (size_t i = 0; i < p.size(); i++)
+        if (gaps[i]) levels[0].sum[i] = levels[0].count[i] = 0;
+    while (std::min(levels.back().w, levels.back().h) > 2) {
+        const Level& from = levels.back();
+        Level to{{}, {}, (from.w + 1) / 2, (from.h + 1) / 2};
+        to.sum.resize(size_t(to.w) * size_t(to.h));
+        to.count = to.sum;
+        for (int y = 0, i = 0; y < from.h; y++)
+            for (int x = 0; x < from.w; x++, i++) {
+                to.sum[size_t(y / 2 * to.w + x / 2)] += from.sum[size_t(i)];
+                to.count[size_t(y / 2 * to.w + x / 2)] += from.count[size_t(i)];
+            }
+        levels.push_back(std::move(to));
+    }
+    Plane up;
+    int up_w = 0;
+    for (size_t l = levels.size(); l-- > 0;) {
+        const Level& at = levels[l];
+        Plane next(at.sum.size());
+        for (int y = 0, i = 0; y < at.h; y++)
+            for (int x = 0; x < at.w; x++, i++) {
+                const float n = at.count[size_t(i)];
+                next[size_t(i)] = n > 0 ? at.sum[size_t(i)] / n : up_w ? up[size_t(y / 2 * up_w + x / 2)] : 0;
+            }
+        up = std::move(next);
+        up_w = at.w;
+    }
+    for (int pass = 0; pass < 40; pass++)
+        for (size_t i = size_t(w); i + size_t(w) < up.size(); i++)
+            if (gaps[i]) up[i] = (up[i - 1] + up[i + 1] + up[i - size_t(w)] + up[i + size_t(w)]) / 4;
+    return up;
+}
+
+// The words MISSION CLEAR!! off their screen. They are see-through: the letters tint what is under them and their outline
+// halves it, so most of the painting can be worked out, and only the edges between are filled in
+void TakeWordsOff(Image& a) {
+    const int X = 48, Y = 100, W = 346, H = 88;
+    const size_t N = size_t(W) * size_t(H);
+    struct Colours {
+        Plane c[3];  // red, green, blue
+        float Light(size_t i) const { return 0.3f * c[0][i] + 0.59f * c[1][i] + 0.11f * c[2][i]; }
+    };
+    Colours was;
+    for (Plane& p : was.c) p.resize(N);
+    for (size_t i = 0; i < N; i++)
+        for (int k = 0; k < 3; k++) was.c[k][i] = a.At(X + int(i) % W, Y + int(i) / W)[2 - k];
+    const Plane &red = was.c[0], &green = was.c[1];
+    Mask letter(N), rest(N), inner(N);
+    for (size_t i = 0; i < N; i++) {
+        const int x = int(i) % W, y = int(i) / W;
+        letter[i] = red[i] > 150 && red[i] - green[i] > 85 && x >= 18 && x < 328 && y >= 16 && y < 71;
+        rest[i] = !letter[i];
+    }
+    const Mask edge = Grown(rest, W, 1), close = Grown(letter, W, 2), zone = Grown(letter, W, 3), wide = Grown(letter, W, 4);
+    for (size_t i = 0; i < N; i++) inner[i] = letter[i] && !edge[i];
+    const Plane ones = Spread(Plane(N, 1.0f), W, 3);
+    auto fill = [&](const Colours& from, const Mask& gaps) {
+        Colours to;
+        for (int k = 0; k < 3; k++) to.c[k] = Filled(from.c[k], gaps, W);
+        return to;
+    };
+    Colours base = fill(was, wide);
+    for (int pass = 0; pass < 2; pass++) {
+        Colours tint, out = was;
+        for (int k = 0; k < 3; k++) {
+            tint.c[k].resize(N);
+            for (size_t i = 0; i < N; i++) tint.c[k][i] = base.c[k][i] / std::max(base.c[1][i], 4.0f);
+            tint.c[k] = Spread(tint.c[k], W, 3);
+            for (size_t i = 0; i < N; i++) tint.c[k][i] /= ones[i];
+        }
+        Mask gaps(N);
+        for (size_t i = 0; i < N; i++) {
+            if (inner[i]) {
+                const float g = std::clamp(12 + (green[i] - 44) * 1.262f, 2.0f, 255.0f);
+                for (int k = 0; k < 3; k++) out.c[k][i] = tint.c[k][i] * g;
+            } else if (zone[i]) {
+                gaps[i] = letter[i] || red[i] - green[i] > 1.35f * (tint.c[0][i] - 1) * green[i] + 10;
+                float s = std::clamp(base.Light(i) / std::max(was.Light(i), 1.0f), 1.0f, 2.0f);
+                if (close[i] && s > 1.6f) s = 2;
+                for (int k = 0; k < 3; k++) out.c[k][i] = was.c[k][i] * s;
+            }
+        }
+        // the letters brought to the level of what is known beside them
+        for (int r : {10, 4}) {
+            auto sum = [&](const Plane* p, bool letters) {
+                Plane v(N);
+                for (size_t i = 0; i < N; i++)
+                    if (letters ? inner[i] : !inner[i] && !gaps[i]) v[i] = p ? (*p)[i] : 1;
+                return Spread(Spread(std::move(v), W, r), W, r);
+            };
+            const Plane in_count = sum(nullptr, true), by_count = sum(nullptr, false);
+            for (Plane& p : out.c) {
+                const Plane in = sum(&p, true), by = sum(&p, false);
+                for (size_t i = 0; i < N; i++) {
+                    if (!inner[i]) continue;
+                    const float f = (by[i] / std::max(by_count[i], 1e-3f) + 4) / (in[i] / std::max(in_count[i], 1e-3f) + 4);
+                    p[i] = std::min(p[i] * std::clamp(f, 0.6f, 1.9f), 255.0f);
+                }
+            }
+        }
+        base = fill(out, gaps);
+    }
+    // the colour of what is round each place, its own light
+    Colours soft;
+    for (int k = 0; k < 3; k++) soft.c[k] = Spread(Spread(base.c[k], W, 5), W, 5);
+    for (size_t i = 0; i < N; i++) {
+        const float light = base.Light(i) / std::max(soft.Light(i), 1.0f);
+        for (int k = 0; k < 3; k++)
+            a.At(X + int(i) % W, Y + int(i) / W)[2 - k] = wide[i] ? std::min(light * soft.c[k][i], 255.0f) : base.c[k][i];
+    }
+}
+
 SteamPicture Picture(const char* kind, const Image& a) {
     SteamPicture p{kind, uint32_t(a.w), uint32_t(a.h), {}};
     p.bgra.resize(a.px.size());
@@ -166,34 +312,46 @@ bool Texture(const std::string& file, int number, Image& out) {
 
 bool MakeSteamPictures(std::vector<SteamPicture>& out) {
     out.clear();
-    Image results, comet, london, emblem, words;
+    Image clear, partners, london, emblem, words;
     uint32_t w = 0, h = 0;
     std::vector<uint8_t> bgra;
     const fs::path name_file = FontsDir().parent_path() / "art" / "steam_name.png";  // as ui_art.cpp finds the folder
     bool ok = gpu::texturedumper::ReadPngFile(name_file, w, h, bgra) && w && h;
     if (ok) words = FromBytes(w, h, bgra);
     else LOGE("steam: the art folder has no steam_name.png");
-    ok = ok && Texture("spr_results_k1.spr", 0, results) && Texture("Opening\\spr_op_2d.spr", 10, comet) &&
+    ok = ok && Texture("spr_missionclear.spr", 0, clear) && Texture("spr_load_st1.spr", 0, partners) &&
          Texture("Opening\\spr_op_2d.spr", 6, london) && Texture("spr_gamefix.spr", 1, emblem);
     // where each is cut from, as in the North American release
-    ok = ok && results.w >= 640 && results.h >= 960 && comet.w == 512 && london.w == 512 && emblem.w == 512;
+    ok = ok && clear.w >= 640 && clear.h >= 960 && partners.w >= 640 && partners.h >= 960 && london.w == 512 && emblem.w == 512;
     if (!ok) return false;
     emblem = Crop(emblem, 416, 233, 505, 312);
     auto name = [&](int width) { return Resize(words, width, int(std::lround(double(width) * words.h / words.w))); };
 
-    // Kelly in her blue suit with the white armour, as on the box: the results of a mission, a screen of two layers, one
-    // under the other in the texture
-    Image screen = Crop(results, 0, 0, 640, 480);
-    Lay(screen, Crop(results, 0, 480, 640, 960), 0, 0);
+    // a whole screen is two layers, one under the other in the texture
+    auto screen = [](const Image& t) {
+        Image a(640, 480, 255);
+        Lay(a, Crop(t, 0, 0, 640, 480), 0, 0);
+        Lay(a, Crop(t, 0, 480, 640, 960), 0, 0);
+        return a;
+    };
+    // the painting on the game's box, from the MISSION CLEAR screen, its top mirrored and darkened under the name
+    clear = screen(clear);
+    TakeWordsOff(clear);
+    const Image box = Resize(Crop(clear, 205, 0, 625, 480), 600, 686);
     Image portrait(600, 900, 255);
-    Lay(portrait, Resize(Crop(screen, 136, 30, 496, 480), 600, 750), 0, 0);
-    Dim(portrait, 660, 750, 0);
-    Lay(portrait, name(540), 30, 772);
+    const int top = portrait.h - box.h;
+    for (int y = 0; y < portrait.h; y++) {
+        std::copy_n(box.At(0, y < top ? top - 1 - y : y - top), size_t(box.w) * 4, portrait.At(0, y));
+        const float t = std::clamp(float(y - 60) / 230, 0.0f, 1.0f), light = t * t * (3 - 2 * t);
+        for (int x = 0; x < portrait.w; x++)
+            for (int c = 0; c < 3; c++) portrait.At(x, y)[c] *= light;
+    }
+    Lay(portrait, name(560), 20, 62);
     out.push_back(Picture("p", portrait));
-    // the comet over Westminster: the opening's paintings are stored square and shown 4:3
-    Image wide = Resize(Crop(comet, 0, 8, 512, 327), 920, 430);
-    Dim(wide, 230, 430, 0.30f);
-    Lay(wide, name(640), 140, 306);
+    // Kelly and Saburouta, from a stage's loading screen, between its words
+    Image wide = Resize(Crop(screen(partners), 40, 118, 630, 394), 920, 430);
+    Dim(wide, 220, 430, 0.25f);
+    Lay(wide, name(500), 390, 322);
     out.push_back(Picture("", wide));
     // London with its airships, darker below, where Steam lays the logo
     Image hero = Resize(Crop(london, 0, 60, 512, 280), 1280, 413);
