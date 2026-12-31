@@ -5,6 +5,7 @@
 
 [xbe]
 path = "assets/default.xbe"
+sha1 = "ed24196edf52103d03bd294c123ae0ad2e41d346"  # the xbe's, for the native Linux build, which is made without one
 title = 0x5345000B
 entry = 0x13BF0A
 xdk = 4134

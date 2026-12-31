@@ -101,12 +101,16 @@ void Ui(double fps) {
 bool Message(void* window, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t* result) {
     if (ControlsMessage(window, msg, wp, lp, result)) return true;
     if (msg != kCursorRefresh) return false;
+#ifndef _WIN32
+    SetCursor(g_cursor_hidden ? nullptr : LoadCursorW(nullptr, nullptr));  // the game window's alone
+#else
     HWND hwnd = static_cast<HWND>(window);
     POINT at;
     RECT client;
     if (GetCursorPos(&at) && WindowFromPoint(at) == hwnd && ScreenToClient(hwnd, &at) && GetClientRect(hwnd, &client) &&
         PtInRect(&client, at))
         SetCursor(g_cursor_hidden ? nullptr : LoadCursorW(nullptr, MAKEINTRESOURCEW(32512)));  // IDC_ARROW
+#endif
     *result = 0;
     return true;
 }
@@ -114,10 +118,15 @@ bool Message(void* window, uint32_t msg, uintptr_t wp, intptr_t lp, intptr_t* re
 // the game window is up: the quick menu's font and pictures before the renderer takes the atlas, and the mouse's raw input
 void Window(void* hwnd) {
     // for the whole of the monitor it is on: quick_menu.cpp's u there
+#ifndef _WIN32
+    app::Mode desktop = app::Desktop();
+    int w = int(desktop.width), h = int(desktop.height);
+#else
     MONITORINFO monitor{sizeof monitor};
     int w = GetSystemMetrics(SM_CXSCREEN), h = GetSystemMetrics(SM_CYSCREEN);
     if (GetMonitorInfoW(MonitorFromWindow(static_cast<HWND>(hwnd), MONITOR_DEFAULTTOPRIMARY), &monitor))
         w = monitor.rcMonitor.right - monitor.rcMonitor.left, h = monitor.rcMonitor.bottom - monitor.rcMonitor.top;
+#endif
     float u = std::min(float(h), float(w) / 1.5f) / 100;
     LoadUiFont(u, u * kQuestionSize);
     ControlsWindow(hwnd);

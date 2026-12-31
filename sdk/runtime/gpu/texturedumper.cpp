@@ -7,7 +7,13 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#ifdef _WIN32
 #include <wincodec.h>
+#else
+#include <sys/inotify.h>
+
+#include "platform/linux/images_linux.h"
+#endif
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -46,8 +52,10 @@ constexpr uint32_t kDumpDds = 1;      // texture_dump_format
 constexpr size_t kPaletteBytes = 256 * 4;
 constexpr auto kSettle = std::chrono::milliseconds(500);  // files still being copied in
 constexpr uint32_t kWatchRetry = 120;  // presents between tries while the pack folder is missing
+#ifdef _WIN32
 constexpr DWORD kPackChanges = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME |
                                FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE;
+#endif
 
 using Clock = std::chrono::steady_clock;
 
@@ -62,7 +70,11 @@ struct Latched {
 
 // a pack folder's change handle, tried again now and then while the folder is missing
 struct Watch {
+#ifdef _WIN32
     HANDLE handle = INVALID_HANDLE_VALUE;
+#else
+    int notes = -1;  // inotify's, on the folder and each one in it
+#endif
     uint32_t tries = 0;
 };
 
@@ -90,7 +102,9 @@ Pack g;
 // Worker
 
 void Work() {
+#ifdef _WIN32
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+#endif
     for (;;) {
         std::function<void()> job;
         {
@@ -356,6 +370,7 @@ void WriteDds(const fs::path& path, const Image& img) {
 
 // PNG and other WIC files
 
+#ifdef _WIN32
 IWICImagingFactory* Wic() {
     static ComPtr<IWICImagingFactory> wic;  // the worker's
     if (!wic) CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic));
@@ -438,6 +453,49 @@ bool ReadPng(const fs::path& path, Image& img) {
     img.levels.push_back(std::move(top));
     return true;
 }
+#else
+// level 0 as BGRA, rows of width * 4
+bool LevelZero(const Image& img, std::vector<uint8_t>& bgra) {
+    const Level& top = img.levels[0];
+    bgra.assign(size_t(img.width) * img.height * 4, 0);
+    int blocks = img.format == DXGI_FORMAT_BC1_UNORM   ? 1
+                 : img.format == DXGI_FORMAT_BC2_UNORM ? 2
+                 : img.format == DXGI_FORMAT_BC3_UNORM ? 3
+                                                       : 0;
+    if (blocks) {
+        linuxhost::UnpackBlocks(top.px.data(), top.pitch, blocks, img.width, img.height, bgra.data());
+        return true;
+    }
+    if (!Uncompressed(img.format)) return false;
+    for (uint32_t y = 0; y < img.height; y++) {
+        uint8_t* to = &bgra[size_t(y) * img.width * 4];
+        std::memcpy(to, &top.px[size_t(y) * top.pitch], size_t(img.width) * 4);
+        if (img.format == DXGI_FORMAT_R8G8B8A8_UNORM)
+            for (uint32_t x = 0; x < img.width; x++) std::swap(to[x * 4], to[x * 4 + 2]);
+    }
+    return true;
+}
+
+void WritePng(const fs::path& path, const Image& img) {
+    std::error_code ec;
+    if (fs::exists(path, ec)) return;
+    std::vector<uint8_t> bgra;
+    if (!LevelZero(img, bgra) || !linuxhost::SavePng(path, img.width, img.height, bgra))
+        LOGE("texture dump: %s not written", Utf8(path).c_str());
+}
+
+bool ReadPng(const fs::path& path, Image& img) {
+    uint32_t w = 0, h = 0;
+    Level top;
+    if (!linuxhost::LoadPng(path, w, h, top.px) || !w || !h || w > kMaxSide || h > kMaxSide) return false;
+    top.pitch = w * 4;
+    img.format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    img.width = w;
+    img.height = h;
+    img.levels.push_back(std::move(top));
+    return true;
+}
+#endif
 
 // Mipmaps
 
@@ -533,6 +591,7 @@ bool LatchSettings() {
 
 // a pack folder's change handle, tried again now and then while the folder is missing; once made the packs are
 // listed at once
+#ifdef _WIN32
 void EnsureWatch(Watch& w, const fs::path& dir) {
     if (w.handle != INVALID_HANDLE_VALUE || w.tries++ % kWatchRetry) return;
     w.handle = FindFirstChangeNotificationW(dir.c_str(), TRUE, kPackChanges);
@@ -546,6 +605,38 @@ void NoteFolderChange(Watch& w, Clock::time_point now) {
     FindCloseChangeNotification(w.handle);  // the folder went away
     w.handle = INVALID_HANDLE_VALUE;
 }
+#else
+void EnsureWatch(Watch& w, const fs::path& dir) {
+    if (w.notes >= 0 || w.tries++ % kWatchRetry) return;
+    std::error_code ec;
+    if (!fs::is_directory(dir, ec) || (w.notes = inotify_init1(IN_NONBLOCK | IN_CLOEXEC)) < 0) return;
+    constexpr uint32_t kChanges = IN_CREATE | IN_DELETE | IN_CLOSE_WRITE | IN_MOVE | IN_DELETE_SELF | IN_MOVE_SELF;
+    inotify_add_watch(w.notes, dir.c_str(), kChanges);
+    // one folder a watch: a new folder's own come with the watch made again after its change
+    for (auto& e : fs::recursive_directory_iterator(dir, ec))
+        if (e.is_directory(ec)) inotify_add_watch(w.notes, e.path().c_str(), kChanges);
+    g.changed = Clock::time_point{};
+}
+
+void NoteFolderChange(Watch& w, Clock::time_point now) {
+    alignas(inotify_event) char events[4096];
+    bool any = false, folders = false;
+    for (ssize_t n; w.notes >= 0 && (n = read(w.notes, events, sizeof events)) > 0;) {
+        for (char* p = events; p < events + n;) {
+            auto* e = reinterpret_cast<inotify_event*>(p);
+            any = true;
+            folders |= (e->mask & (IN_ISDIR | IN_DELETE_SELF | IN_MOVE_SELF | IN_IGNORED)) != 0;
+            p += sizeof(inotify_event) + e->len;
+        }
+    }
+    if (!any) return;
+    g.changed = now;
+    if (!folders) return;
+    close(w.notes);
+    w.notes = -1;
+    w.tries = 0;
+}
+#endif
 
 // lists the packs once their folders are watched, then again once their files changed and settled; true when listed
 bool UpdatePackFiles() {
@@ -603,12 +694,16 @@ bool DecodeBgra(const TextureDesc& d, const uint8_t* guest, const uint32_t* pale
     TextureDesc top = d;
     top.levels = 1;
     Image img = Decode(top, guest, palette);
+#ifndef _WIN32
+    return !img.levels.empty() && LevelZero(img, bgra);
+#else
     IWICImagingFactory* wic = Wic();
     std::vector<uint8_t> dds;
     ComPtr<IWICBitmapSource> source;
     if (!wic || img.levels.empty() || FAILED(LevelZeroBitmap(wic, img, dds, source))) return false;
     bgra.assign(size_t(d.width) * d.height * 4, 0);
     return SUCCEEDED(source->CopyPixels(nullptr, d.width * 4, UINT(bgra.size()), bgra.data()));
+#endif
 }
 
 bool WritePngFile(const std::filesystem::path& path, uint32_t width, uint32_t height, const std::vector<uint8_t>& bgra) {

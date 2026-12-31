@@ -45,15 +45,29 @@ void UpdatePads() {
     uint64_t now = SDL_GetTicks();
     if (!g_sdl || now == last) return;
     last = now;
+#ifndef _WIN32
+    // the events are the window's thread's, which hands on the controllers' (DeviceEvent)
+    SDL_UpdateGamepads();
+#else
     SDL_PumpEvents();
     SDL_Event e;
     while (SDL_PeepEvents(&e, 1, SDL_GETEVENT, SDL_EVENT_FIRST, SDL_EVENT_LAST) == 1) {
         if (e.type == SDL_EVENT_GAMEPAD_ADDED) AddPad(e.gdevice.which);
         else if (e.type == SDL_EVENT_GAMEPAD_REMOVED) RemovePad(e.gdevice.which);
     }
+#endif
 }
 
 }  // namespace
+
+#ifndef _WIN32
+void DeviceEvent(uint32_t id, bool added) {
+    std::lock_guard lock(g_lock);
+    if (!g_sdl) return;
+    if (added) AddPad(id);
+    else RemovePad(id);
+}
+#endif
 
 void Init() {
     if (g_sdl) return;  // started already for the game code window

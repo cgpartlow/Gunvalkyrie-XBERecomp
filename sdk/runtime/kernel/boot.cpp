@@ -12,7 +12,11 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include "platform/linux/linux_host.h"
+#endif
 #include "xbe/xbe.h"
 
 namespace dispatch {
@@ -205,6 +209,7 @@ const char* ImageExe(std::string xbe_path) {
     return nullptr;
 }
 
+#ifdef _WIN32
 std::wstring HandoverEvent(unsigned long process) {
     return L"Local\\" + std::wstring(app::kGame.name) + L"Handover-" + std::to_wstring(process);
 }
@@ -265,6 +270,17 @@ void Relaunch(const char* exe) {
     }
     std::_Exit(0);
 }
+#else
+void Relaunch(const char* exe) {
+    LOGR("relaunch: %s", exe);
+    xnet::CloseSockets();
+    std::vector<std::string> args = linuxhost::Args();
+    if (!linuxhost::HasArg("--relaunched")) args.push_back("--relaunched");
+    linuxhost::Restart(args);  // this same process, from its start
+    std::_Exit(1);
+}
+
+#endif
 
 void Shutdown(int code) {
     LOGR("Exit (%d)", code);

@@ -12,6 +12,9 @@ struct Pad {
 };
 
 void Init();  // window thread, before boot; the game code window starts it earlier
+#ifndef _WIN32
+void DeviceEvent(uint32_t id, bool added);  // window thread: SDL's SDL_EVENT_GAMEPAD_ADDED and REMOVED
+#endif
 bool AnyController();  // one is connected
 uint16_t HeldOnAnyController();  // face buttons as XINPUT_GAMEPAD_A/B/X/Y masks, GameInfo::pad left out
 // the controller on that port, then GameInfo::pad. A peek only asks whether the port has a controller (the ports'

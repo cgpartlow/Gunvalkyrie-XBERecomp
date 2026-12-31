@@ -5,6 +5,9 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#ifndef _WIN32
+#include <dlfcn.h>
+#endif
 
 #include <atomic>
 #include <cstdio>
@@ -21,6 +24,10 @@
 #include "kernel/kernel.h"
 #include "xdk/hle.h"
 
+#ifndef _WIN32
+#include <cpuid.h>
+#include <x86intrin.h>
+#else
 #include <intrin.h>
 
 // the C runtime functions the game code DLL calls, passed on to the DLLs that have them
@@ -41,6 +48,7 @@
 #pragma comment(linker, "/EXPORT:exp2=ucrtbase.exp2")
 #pragma comment(linker, "/EXPORT:ldexp=ucrtbase.ldexp")
 #pragma comment(linker, "/EXPORT:frexp=ucrtbase.frexp")
+#endif
 
 namespace {
 
@@ -68,8 +76,15 @@ namespace dispatch {
 
 // the game code DLL and its tables; data comes by name, as the delay loaded imports carry only functions
 bool Load(const std::filesystem::path& dll) {
+#ifdef _WIN32
     HMODULE m = LoadLibraryW(dll.c_str());
     if (!m) return false;
+#else
+    // the executable was linked against it by name, so it is loaded already: its tables by name in the process
+    (void)dll;
+    constexpr auto GetProcAddress = dlsym;
+    void* m = RTLD_DEFAULT;
+#endif
     g_mappings = reinterpret_cast<const X86FuncMapping*>(GetProcAddress(m, "X86FuncMappings"));
     g_continuations = reinterpret_cast<const uint32_t*>(GetProcAddress(m, "X86Continuations"));
     auto* lo = reinterpret_cast<const uint32_t*>(GetProcAddress(m, "X86CodeBase"));
@@ -117,6 +132,17 @@ uint32_t HostThunk(X86Func* fn) {
         if (g_host_thunks[i] == fn) return kHostThunkBase + uint32_t(i) * 4;
     g_host_thunks.push_back(fn);
     return kHostThunkBase + uint32_t(g_host_thunks.size() - 1) * 4;
+}
+
+// for a crash log: the recompiled function host code at pc is in, the nearest that starts before it; 0 for none near
+uint32_t GuestFunctionAt(const void* pc) {
+    uintptr_t at = reinterpret_cast<uintptr_t>(pc), best = 0;
+    uint32_t guest = 0;
+    for (const X86FuncMapping* m = g_mappings; m && m->host; m++) {
+        uintptr_t h = reinterpret_cast<uintptr_t>(m->host);
+        if (h <= at && h > best) best = h, guest = m->guest;
+    }
+    return best && at - best < 0x100000 ? guest : 0;
 }
 
 uint32_t KernelThunkAddress(uint32_t ordinal) { return kKernelThunkBase + ordinal * 4; }
@@ -248,7 +274,9 @@ void x86_trap(X86Context& ctx, uint32_t va, const char* what) {
     LOGE("guest trap at %08X: %s", va, what);
     kernel::LogGuestStack(ctx, 64);
     logx::Flush();
+#ifdef _WIN32
     __debugbreak();
+#endif
     std::abort();
 }
 

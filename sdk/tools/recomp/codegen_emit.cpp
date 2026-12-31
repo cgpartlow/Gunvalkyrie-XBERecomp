@@ -3,6 +3,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <fstream>
+#include <set>
 #include <sstream>
 
 #include "codegen.h"
@@ -248,12 +249,8 @@ void CodeGen::EmitHooks(uint32_t va, bool after) {
     }
 }
 
-bool CodeGen::Run() {
-    std::vector<uint32_t> funcs(an_.functions.begin(), an_.functions.end());
-    std::sort(funcs.begin(), funcs.end());
-    if (!an_.cfg.hooks.empty() && !CheckHooks(funcs)) return false;
-    FindFlagResults(funcs);
-
+// image_symbols.h, from the config alone; absent gets the placeholder addresses
+bool CodeGen::WriteSymbols(std::vector<uint32_t>& absent) {
     // symbols the host binds to by name; one missing from this image gets a placeholder address whose
     // recompiled body traps, so the host override still links
     std::string syms = "#pragma once\n";
@@ -261,7 +258,6 @@ bool CodeGen::Run() {
     std::string assets = fs::path(an_.cfg.xbe_path).parent_path().filename().string();
     if (assets.empty()) assets = "assets";
     syms += F("#define IMAGE_ASSETS \"%s\"  // the folder the game goes in\n", assets.c_str());
-    std::vector<uint32_t> absent;
     std::map<std::string, uint32_t> functions = an_.cfg.symbols;
     functions.insert(an_.cfg.names.begin(), an_.cfg.names.end());
     std::string ids;   // [xbe] named: every name, for xdk/hle.h
@@ -296,7 +292,51 @@ bool CodeGen::Run() {
         }
         syms += "\n";
     }
+    if (an_.cfg.named) rows_ = rows;
     WriteIfChanged(out_ / "image_symbols.h", syms);
+    return true;
+}
+
+// Native Linux build: the executable is made before the game's code, which it loads by name (dlopen), and from the config
+// alone. host_bridge.cpp has every function the config names, weak, as a jump to the loaded library's own: the host's
+// overrides take their place, and the library, whose calls to these names bind to the executable's first, gets either.
+// bridge.list names them for the library's linker: calls to every other function stay inside it.
+void CodeGen::WriteBridge(const std::vector<uint32_t>& absent) {
+    std::set<std::string> names;
+    for (auto& [va, unused] : an_.cfg.functions) names.insert(FuncName(va));
+    for (uint32_t va : absent) names.insert(FuncName(va));
+    std::string bridge = "#include \"cpu/x86_context.h\"\n\nextern const char* const kBridgeNames[] = {\n", list = "{\n", code;
+    size_t n = 0;
+    for (const std::string& name : names) {
+        for (const char* prefix : {"", "__imp__"}) {
+            bridge += F("\t\"%s%s\",\n", prefix, name.c_str());
+            code += F("extern \"C\" __attribute__((weak)) void %s%s(X86Context& __restrict ctx, uint8_t* base) { "
+                      "g_bridge[%zu](ctx, base); }\n", prefix, name.c_str(), n++);
+        }
+        list += F("\t%s;\n", name.c_str());
+    }
+    bridge += F("\tnullptr,\n};\nX86Func* g_bridge[%zu];\n\n", n);
+    WriteIfChanged(out_ / "host_bridge.cpp", bridge + code);
+    WriteIfChanged(out_ / "bridge.list", list + "};\n");
+}
+
+bool CodeGen::RunHost() {
+    std::vector<uint32_t> absent;
+    if (!WriteSymbols(absent)) return false;
+    WriteBridge(absent);
+    return true;
+}
+
+bool CodeGen::Run() {
+    std::vector<uint32_t> funcs(an_.functions.begin(), an_.functions.end());
+    std::sort(funcs.begin(), funcs.end());
+    if (!an_.cfg.hooks.empty() && !CheckHooks(funcs)) return false;
+    FindFlagResults(funcs);
+    std::vector<uint32_t> absent;
+    if (!WriteSymbols(absent)) return false;
+#ifndef _WIN32
+    WriteBridge(absent);
+#endif
 
     // shared declarations
     std::string shared = "#pragma once\n#include \"cpu/x86_ops.h\"\n\n";
@@ -358,7 +398,7 @@ bool CodeGen::Run() {
     map += "\nconst uint32_t X86Continuations[] = {\n";
     for (uint32_t c : an_.continuations) map += F("\t0x%Xu,\n", c);
     map += "\t0,\n};\n";
-    if (an_.cfg.named) map += "\nconst X86Symbol X86Symbols[] = {\n" + rows + "\t{nullptr, 0},\n};\n";
+    if (an_.cfg.named) map += "\nconst X86Symbol X86Symbols[] = {\n" + rows_ + "\t{nullptr, 0},\n};\n";
     for (uint32_t f : absent) {
         map += F("\nX86_FUNC(__imp__%s) { x86_trap(ctx, 0x%Xu, \"not in this image\"); }\n", FuncName(f).c_str(), f);
         map += F("X86_WEAK_FUNC(%s, __imp__%s)\n", FuncName(f).c_str(), FuncName(f).c_str());

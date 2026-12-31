@@ -26,6 +26,9 @@
 #include "common/update.h"
 #include "gpu/backend.h"
 #include "imgui.h"
+#ifndef _WIN32
+#include "platform/linux/linux_host.h"
+#endif
 
 namespace gv {
 
@@ -191,15 +194,23 @@ void StepPauseOnFocusLoss(int) { app::Get().pause_on_focus_loss = !app::Get().pa
 // the chosen monitor's modes (MONITOR), 640x480 and up, each size once, smallest first; {0, 0} is the desktop's
 std::vector<std::pair<uint32_t, uint32_t>> Resolutions() {
     std::vector<std::pair<uint32_t, uint32_t>> out{{0, 0}};
+    std::vector<std::pair<uint32_t, uint32_t>> modes;
+#ifndef _WIN32
+    void* mon = app::FindMonitor(app::Get().monitor);
+    for (const linuxhost::Display& d : linuxhost::Displays())
+        if (reinterpret_cast<void*>(uintptr_t(d.id)) == mon)
+            for (const app::Mode& m : d.modes)
+                if (m.width >= 640 && m.height >= 480) modes.push_back({m.width, m.height});
+#else
     MONITORINFOEXW mi{};
     mi.cbSize = sizeof(mi);
     HMONITOR mon = static_cast<HMONITOR>(app::FindMonitor(app::Get().monitor));
     if (!GetMonitorInfoW(mon, &mi)) return out;
     DEVMODEW dm{};
     dm.dmSize = sizeof(dm);
-    std::vector<std::pair<uint32_t, uint32_t>> modes;
     for (DWORD i = 0; EnumDisplaySettingsW(mi.szDevice, i, &dm); i++)
         if (dm.dmPelsWidth >= 640 && dm.dmPelsHeight >= 480) modes.push_back({dm.dmPelsWidth, dm.dmPelsHeight});
+#endif
     std::sort(modes.begin(), modes.end());
     modes.erase(std::unique(modes.begin(), modes.end()), modes.end());
     out.insert(out.end(), modes.begin(), modes.end());
@@ -455,7 +466,10 @@ const std::vector<QuickPage>& QuickPages() {
           Toggle("PAUSE IN BACKGROUND", PauseOnFocusLoss, StepPauseOnFocusLoss),
           Toggle("SKIP LOGOS", SkipLogos, StepSkipLogos)}},
         {"GRAPHICS",
-         {{"RENDERER", RendererName, StepRenderer},
+         {
+#ifdef _WIN32  // Linux has Vulkan alone
+          {"RENDERER", RendererName, StepRenderer},
+#endif
           {"RENDER SCALE", RenderScale, StepRenderScale},
           {"TEXTURE FILTER", TextureFilter, StepTextureFilter},
           {"UI FILTER", UiFilter, StepUiFilter},
@@ -464,8 +478,10 @@ const std::vector<QuickPage>& QuickPages() {
           Toggle("ASYNC SHADERS", AsyncShaders, StepAsyncShaders),
           Toggle("UPSCALED UI", UpscaledUi, StepUpscaledUi),
           {"UI FONT", UiFont, StepUiFont},
+#ifdef _WIN32  // not on Linux yet
           {"BUILD UPSCALED UI", BuildUi, StepNothing,
            "Close the game and build the upscaled UI? The game will restart when it's done. Unsaved progress will be lost.", RunBuildUi},
+#endif
           Toggle("REPLACEMENT TEXTURES", CustomTextures, StepCustomTextures),
           Toggle("DUMP TEXTURES", DumpTextures, StepDumpTextures),
           {"DUMP FORMAT", DumpFormat, StepDumpFormat}}},
@@ -489,6 +505,7 @@ const std::vector<QuickPage>& QuickPages() {
           {"TO PLAY IT", StageHow, StepNothing},
           Toggle("GOD MODE", GodModeOn, StepGodMode),
           {"WATER RIPPLES", WaterRipples, StepWaterRipples}}},
+#ifdef _WIN32  // not on Linux yet
         {"UPDATES",
          {Toggle("CHECK AT STARTUP", CheckUpdates, StepCheckUpdates),
           {"CHECK NOW", UpdateState, StepCheckNow},
@@ -496,6 +513,9 @@ const std::vector<QuickPage>& QuickPages() {
            "Close the game and update? Unsaved progress will be lost.",
            InstallUpdate, UpdateAvailable},
           {"THIS VERSION", ThisVersion, StepNothing}}},
+#else
+        {"UPDATES", {{"THIS VERSION", ThisVersion, StepNothing}}},
+#endif
     };
     return pages;
 }

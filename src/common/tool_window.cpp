@@ -9,9 +9,14 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#ifdef _WIN32
 #include <windowsx.h>
+#else
+#include "platform/linux/linux_host.h"
+#endif
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -187,6 +192,24 @@ void Draw(Shown& shown, const ToolPanel& panel, int w, int h, float u, Picture& 
     ImGui::SetCurrentContext(before);
 }
 
+#ifndef _WIN32
+POINT g_mouse{-1, -1};  // over the window the panel is in
+SDL_Window* Sdl(HWND hwnd) { return static_cast<SDL_Window*>(hwnd); }
+bool GetCursorPos(POINT* at) { return *at = g_mouse, true; }
+bool ScreenToClient(HWND, POINT*) { return true; }
+
+void PaintPanel(HWND hwnd, const ToolPanel& panel, float u) {
+    RECT client;
+    GetClientRect(hwnd, &client);
+    if (client.right <= 0 || client.bottom <= 0) return;
+    Picture p;
+    {
+        std::lock_guard<std::mutex> l(g_lock);
+        Draw(g_shown[hwnd], panel, client.right, client.bottom, u, p);
+    }
+    linuxhost::ShowPicture(Sdl(hwnd), p.px.data(), p.w, p.h);
+}
+#else
 void Present(HWND hwnd, const Picture& p) {
     HDC screen = GetDC(nullptr), memory = CreateCompatibleDC(screen);
     BITMAPINFO bi{};
@@ -222,6 +245,7 @@ void PaintPanel(HWND hwnd, const ToolPanel& panel, float u) {
     }
     Present(hwnd, p);
 }
+#endif
 
 void Forget(HWND hwnd) {
     std::lock_guard<std::mutex> l(g_lock);
@@ -234,12 +258,16 @@ void Forget(HWND hwnd) {
     g_context = nullptr;
 }
 
+#ifndef _WIN32
+std::string Utf8(const std::wstring& s) { return win32compat::Utf8(s.c_str()); }
+#else
 std::string Utf8(const std::wstring& s) {
     int n = WideCharToMultiByte(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0, nullptr, nullptr);
     std::string out(size_t(std::max(0, n)), '\0');
     WideCharToMultiByte(CP_UTF8, 0, s.data(), int(s.size()), out.data(), n, nullptr, nullptr);
     return out;
 }
+#endif
 
 float UnitFor(uint32_t dpi) { return 7.2f * float(dpi ? dpi : 96) / 96.0f; }
 float UnitOf(HWND hwnd) {  // from the window's own size, as it was made for its monitor
@@ -299,6 +327,7 @@ void PaintProgress(void* window, const app::ProgressView& v) {
 
 void CloseProgress(void* window) { Forget(static_cast<HWND>(window)); }
 
+#ifdef _WIN32  // the rest of the window's own; Linux's are at the end
 // where the last panel stood, or the screen before there was one
 RECT LastPlace() {
     std::lock_guard<std::mutex> l(g_lock);
@@ -381,6 +410,7 @@ LRESULT CALLBACK MessageProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
+#endif
 
 }  // namespace
 
@@ -392,6 +422,7 @@ std::wstring TimeLeftText(int64_t seconds) {
 
 const app::WindowStyle kToolWindows = {ProgressSize, PaintProgress, HitProgress, CloseProgress, ToolMessage};
 
+#ifdef _WIN32
 int ToolMessage(void* owner_window, const wchar_t* text, uint32_t flags) {
     HWND owner = static_cast<HWND>(owner_window);
     HINSTANCE inst = GetModuleHandleW(nullptr);
@@ -532,5 +563,99 @@ void RunToolJob(const std::function<app::ProgressView()>& view, const std::funct
     worker.join();
     Forget(hwnd);
 }
+
+#else
+// Native Linux build: the same panels in SDL's windows (platform/linux/linux_host.h RunPanel), on the main thread
+int ToolMessage(void* owner, const wchar_t* text, uint32_t flags) {
+    bool question = (flags & 0xF) == MB_YESNO, done = false;
+    int answer = question ? IDNO : IDOK;
+    ToolPanel panel;
+    panel.bar = false;
+    panel.buttons = question ? std::vector<std::string>{"YES", "NO"} : std::vector<std::string>{"OK"};
+    panel.text = Utf8(text);
+    int w = 0, h = 0;
+    ProgressSize(96, w, h);
+    SDL_Window* window = SDL_IsMainThread() ? linuxhost::OpenPanel(w, h, Sdl(owner)) : nullptr;
+    if (!window) return MessageBoxW(nullptr, text, app::kGame.title, flags & ~kToolStay);
+    if (owner) SDL_HideWindow(Sdl(owner));  // one panel at a time
+    float u = UnitOf(window);
+    auto press = [&](int button) {
+        answer = question ? (button == 0 ? IDYES : IDNO) : IDOK;
+        done = true;
+    };
+    auto button_at = [&](int x, int y) {
+        RECT client;
+        GetClientRect(window, &client);
+        ToolPlaces at = ToolLayout(panel, PlateIn(client.right, client.bottom, u), u);
+        for (size_t i = 0; i < at.buttons.size(); i++)
+            if (at.buttons[i].Has(float(x), float(y))) return int(i);
+        return -1;
+    };
+    uint16_t held = 0xFFFF;  // what is held as it opens is not a press
+    linuxhost::PanelEvents on;
+    on.tick = [&] {
+        PaintPanel(window, panel, u);
+        uint16_t now = input::HeldOnAnyController(), pressed = now & ~held;
+        held = now;
+        if (pressed & 0x1000) press(panel.lit);
+        else if (pressed & 0x2000) press(1);
+    };
+    on.drag = [&](int x, int y) { return button_at(x, y) < 0; };
+    on.move = [&](int x, int y) {
+        if (int b = button_at(x, y); b >= 0) panel.lit = b;
+    };
+    on.click = [&](int x, int y) {
+        if (int b = button_at(x, y); b >= 0) press(b);
+    };
+    on.key = [&](int vk, bool repeat) {
+        if (vk == VK_LEFT || vk == VK_RIGHT || vk == VK_TAB || vk == VK_UP || vk == VK_DOWN) {
+            if (question) panel.lit ^= 1;
+        } else if (vk == VK_RETURN || vk == VK_SPACE) {
+            if (!repeat) press(panel.lit);
+        } else if (vk == VK_ESCAPE) {
+            press(1);
+        } else if (question && (vk == 'Y' || vk == 'N')) {
+            press(vk == 'Y' ? 0 : 1);
+        }
+    };
+    on.close = [&] { press(1); };
+    linuxhost::RunPanel(window, on, [&] { return done; });
+    Forget(window);
+    SDL_DestroyWindow(window);
+    if (owner) {
+        SDL_ShowWindow(Sdl(owner));
+        SDL_RaiseWindow(Sdl(owner));
+    }
+    return answer;
+}
+
+void RunToolJob(const std::function<app::ProgressView()>& view, const std::function<void()>& work,
+                const std::function<void(void* window)>& close) {
+    int w = 0, h = 0;
+    ProgressSize(96, w, h);
+    SDL_Window* window = linuxhost::OpenPanel(w, h, nullptr);
+    if (!window) return work();  // unseen, but done
+    std::atomic<bool> done{false};
+    std::thread worker([&] {
+        work();
+        done = true;
+    });
+    linuxhost::PanelEvents on;
+    on.tick = [&] { PaintProgress(window, view()); };
+    on.drag = [&](int x, int y) { return HitProgress(window, x, y, view()) == app::WindowHit::Drag; };
+    on.move = [](int x, int y) { g_mouse = {x, y}; };
+    on.click = [&](int x, int y) {
+        app::WindowHit hit = HitProgress(window, x, y, view());
+        if (hit == app::WindowHit::Close) close(window);
+        if (hit == app::WindowHit::Minimise) SDL_MinimizeWindow(window);
+    };
+    on.key = [](int, bool) {};
+    on.close = [&] { close(window); };
+    linuxhost::RunPanel(window, on, [&] { return done.load(); });
+    worker.join();
+    CloseProgress(window);
+    SDL_DestroyWindow(window);
+}
+#endif
 
 }  // namespace gv

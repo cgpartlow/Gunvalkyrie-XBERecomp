@@ -79,6 +79,12 @@ void Touch(uint64_t hash) {
         std::lock_guard<std::mutex> l(g_touch_lock);
         if (!g_touched.insert(hash).second) return;
     }
+#ifndef _WIN32
+    std::error_code ec;
+    auto now = fs::file_time_type::clock::now();
+    auto last = fs::last_write_time(CachePath(hash), ec);
+    if (!ec && now - last > std::chrono::hours(24)) fs::last_write_time(CachePath(hash), now, ec);
+#else
     HANDLE h = CreateFileW(CachePath(hash).c_str(), FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
     if (h == INVALID_HANDLE_VALUE) return;
@@ -89,6 +95,7 @@ void Touch(uint64_t hash) {
     if (GetFileTime(h, nullptr, nullptr, &written) && ticks(now) - ticks(written) > kDay)
         SetFileTime(h, nullptr, nullptr, &now);
     CloseHandle(h);
+#endif
 }
 
 // once a session, when a batch is done and every listed shader has been made or read (each read has dated its file):

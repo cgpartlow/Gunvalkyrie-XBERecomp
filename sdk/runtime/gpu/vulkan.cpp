@@ -22,7 +22,13 @@
 
 #include <imgui.h>
 #include <backends/imgui_impl_vulkan.h>
+#ifdef _WIN32
 #include <backends/imgui_impl_win32.h>
+#else
+#include <SDL3/SDL_vulkan.h>
+
+#include "platform/linux/linux_host.h"
+#endif
 
 #include "app/app.h"
 #include "core/diag.h"
@@ -1059,7 +1065,7 @@ bool VulkanBackend::Init(uint32_t width, uint32_t height) {
     guest_h_ = height;
     HWND hwnd = static_cast<HWND>(app::Window());
     if (!LoadVulkan()) {
-        LOGE("vulkan: vulkan-1.dll not found");
+        LOGE("vulkan: no Vulkan on this PC");
         return false;
     }
     if (!CreateInstance() || !CreateSurface(hwnd) || !PickDevice() || !CreateDevice()) return false;
@@ -1170,7 +1176,13 @@ bool VulkanBackend::CreateInstance() {
     VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     ai.pApplicationName = app::kGame.log;
     ai.apiVersion = VK_API_VERSION_1_3;
+#ifdef _WIN32
     std::vector<const char*> extensions = {VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WIN32_SURFACE_EXTENSION_NAME};
+#else
+    Uint32 asked = 0;
+    const char* const* names = SDL_Vulkan_GetInstanceExtensions(&asked);
+    std::vector<const char*> extensions(names, names + asked);
+#endif
     uint32_t n = 0;
     vkEnumerateInstanceExtensionProperties(nullptr, &n, nullptr);
     std::vector<VkExtensionProperties> available(n);
@@ -1191,6 +1203,13 @@ bool VulkanBackend::CreateInstance() {
 }
 
 bool VulkanBackend::CreateSurface(HWND hwnd) {
+#ifndef _WIN32
+    if (!SDL_Vulkan_CreateSurface(static_cast<SDL_Window*>(hwnd), instance_, nullptr, &surface_)) {
+        surface_ = VK_NULL_HANDLE;
+        LOGE("vulkan: no surface for the window: %s", SDL_GetError());
+        return false;
+    }
+#else
     VkWin32SurfaceCreateInfoKHR si{VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR};
     si.hinstance = GetModuleHandleW(nullptr);
     si.hwnd = hwnd;
@@ -1199,6 +1218,7 @@ bool VulkanBackend::CreateSurface(HWND hwnd) {
         LOGE("vulkan: no surface for the window");
         return false;
     }
+#endif
     return true;
 }
 
@@ -1377,9 +1397,13 @@ void VulkanBackend::OpenPipelineCache() {
     std::error_code ec;
     std::filesystem::path dir = app::ExeDir() / "shadercache";
     std::filesystem::create_directories(dir, ec);
+#ifdef _WIN32
     wchar_t exe[MAX_PATH];
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
     cache_file_ = dir / (std::filesystem::path(exe).stem().wstring() + L"_vulkan.bin");
+#else
+    cache_file_ = dir / (std::string(app::kGame.log) + "_vulkan.bin");
+#endif
     std::vector<uint8_t> data;
     if (FILE* f = _wfopen(cache_file_.c_str(), L"rb")) {
         std::fseek(f, 0, SEEK_END);
@@ -3657,7 +3681,7 @@ void VulkanBackend::CopyByDraw(const Target& src_t, Image& src, Target& dst_t, c
         float w = (r.x1 - r.x0) * dst_scale;
         float h = (r.y1 - r.y0) * dst_scale_y;
         // a Vulkan scissor starts inside the target
-        RECT scissor{std::max(LONG(x), 0L), std::max(LONG(y), 0L), std::min(LONG(x + w), LONG(dst_t.w)),
+        RECT scissor{std::max(LONG(x), LONG(0)), std::max(LONG(y), LONG(0)), std::min(LONG(x + w), LONG(dst_t.w)),
                      std::min(LONG(y + h), LONG(dst_t.h))};
         if (scissor.right <= scissor.left || scissor.bottom <= scissor.top) continue;
         SetViewport(x, y, w, h);
@@ -4107,7 +4131,11 @@ const Image& VulkanBackend::AntiAlias(Image& src) {
 void VulkanBackend::RenderUi() {
     std::lock_guard lock(app::UiLock());
     ImGui_ImplVulkan_NewFrame();
+#ifdef _WIN32
     ImGui_ImplWin32_NewFrame();
+#else
+    linuxhost::UiNewFrame();
+#endif
     ImGui::NewFrame();
     if (app::kGame.ui) app::kGame.ui(fps_);
     ImGui::Render();

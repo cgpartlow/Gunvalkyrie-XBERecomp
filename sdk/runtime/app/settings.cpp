@@ -49,6 +49,9 @@ std::filesystem::path File() { return ExeDir() / kGame.settings; }
 // scale, anti-aliasing and capture are Direct3D 12's so far (upstream picks Vulkan on Wine, which runs it natively).
 // The Vulkan renderer is chosen by hand (GRAPHICS > RENDERER)
 Renderer DefaultRenderer() {
+#ifndef _WIN32
+    return Renderer::Vulkan;  // the one there is
+#endif
     return gpu::D3D12Supported() ? Renderer::D3D12 : Renderer::D3D11;
 }
 
@@ -191,6 +194,7 @@ void LogSettings() {
         if (!line.empty()) LOGR("  %s", line.c_str());
 }
 
+#ifdef _WIN32  // else platform/linux/linux_host.cpp
 Mode Desktop() {
     HMONITOR mon = MonitorFromWindow(static_cast<HWND>(Window()), MONITOR_DEFAULTTOPRIMARY);
     MONITORINFOEXW mi{};
@@ -250,6 +254,8 @@ void* FindMonitor(const std::string& device) {
     return search.found ? search.found : MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
 }
 
+#endif
+
 Mode Output() {
     const Settings& s = Get();
     if (s.width && s.height) return {s.width, s.height};
@@ -269,7 +275,12 @@ Mode CachedOutput() {
     static Key key{};
     static Mode mode{};
     const Settings& s = Get();
+#ifdef _WIN32
     Key now{s.width, s.height, MonitorFromWindow(static_cast<HWND>(Window()), MONITOR_DEFAULTTOPRIMARY)};
+#else
+    Mode desktop = Desktop();  // known already; its size stands for the monitor
+    Key now{s.width, s.height, reinterpret_cast<void*>(uintptr_t(desktop.width) << 32 | desktop.height)};
+#endif
     std::lock_guard<std::mutex> guard(lock);
     if (!(now == key) || !mode.height) {
         key = now;

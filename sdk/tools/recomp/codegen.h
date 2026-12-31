@@ -3,6 +3,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <vector>
 
 #include "analysis.h"
 
@@ -13,8 +14,12 @@ class CodeGen {
 public:
     CodeGen(const Analysis& an, std::filesystem::path out) : an_(an), out_(std::move(out)) {}
     bool Run();
+    bool RunHost();  // xbe_recomp --host: what a native Linux executable is built with
+
 
 private:
+    bool WriteSymbols(std::vector<uint32_t>& absent);
+    void WriteBridge(const std::vector<uint32_t>& absent);
     struct Op {
         const ZydisDecodedOperand* o = nullptr;
         std::string ea;  // name of the address temp when memory
@@ -64,6 +69,7 @@ private:
         bool is_test = false;
         unsigned bits = 32;
     } pending_;
+    std::string rows_;                       // [xbe] named: X86Symbols' rows
     std::map<uint32_t, std::string> named_;  // [xbe] named: the functions named for their symbol
     std::map<std::string, size_t> unimpl_;
     size_t insn_count_ = 0;
