@@ -41,8 +41,29 @@ uint32_t GuestFunctionAt(const void* pc);  // cpu/dispatch.cpp
 namespace linuxhost {
 namespace {
 std::vector<std::string> g_args;
+std::mutex g_restart_lock;
+std::vector<std::string> g_restart;  // under g_restart_lock: the arguments to start again with once the game has closed
+bool g_restarts = false;             // under g_restart_lock
 }
 const std::vector<std::string>& Args() { return g_args; }
+
+std::filesystem::path Exe() {
+    static const std::filesystem::path exe = [] {
+        std::error_code ec;
+        std::filesystem::path p = std::filesystem::read_symlink("/proc/self/exe", ec);
+        return ec ? std::filesystem::path("/proc/self/exe") : p;
+    }();
+    return exe;
+}
+
+void CloseAndRestart(std::vector<std::string> args) {
+    {
+        std::lock_guard<std::mutex> l(g_restart_lock);
+        g_restart = std::move(args);
+        g_restarts = true;
+    }
+    Post(WM_CLOSE);
+}
 
 bool InitVideo() {
     if (SDL_WasInit(SDL_INIT_VIDEO)) return true;
@@ -295,9 +316,8 @@ bool Handle(const SDL_Event& e) {
 
 std::filesystem::path ExeDir() {
     static const std::filesystem::path dir = [] {
-        std::error_code ec;
-        std::filesystem::path p = std::filesystem::read_symlink("/proc/self/exe", ec);
-        return ec ? std::filesystem::current_path() : p.parent_path();
+        std::filesystem::path p = linuxhost::Exe();
+        return p.parent_path() == "/proc/self" ? std::filesystem::current_path() : p.parent_path();
     }();
     return dir;
 }
@@ -471,5 +491,9 @@ int main(int argc, char** argv) {
     if (dsound::g_capture) dsound::g_toggle_capture();
     linuxhost::Relative(false);
     logx::Flush();
+    {
+        std::lock_guard<std::mutex> l(linuxhost::g_restart_lock);
+        if (linuxhost::g_restarts) linuxhost::Restart(linuxhost::g_restart);
+    }
     kernel::Shutdown(0);
 }

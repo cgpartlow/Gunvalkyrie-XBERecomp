@@ -3,6 +3,8 @@
 //   update\old\  this version's files as they are replaced, put back if any step fails
 //   update\done  written once every file is in place: from then on old\ is rubbish, before it old\ is the truth
 // so a crash or a power cut in between leaves a folder the next start can put right (Recover).
+// The native Linux build takes that release's own download, a .tar.gz with everything in one folder, the same way; the
+// program starts again in this same process.
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -32,6 +34,14 @@
 #include "common/zip_read.h"
 #include "core/input.h"
 #include "core/log.h"
+#ifndef _WIN32
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/file.h>
+
+#include "common/linux/tar_read.h"
+#include "platform/linux/linux_host.h"
+#endif
 
 namespace gv {
 
@@ -43,9 +53,21 @@ namespace fs = std::filesystem;
 
 // the newest release that is neither a draft nor a pre-release
 const wchar_t kLatest[] = L"https://api.github.com/repos/cgpartlow/Gunvalkyrie-XBERecomp/releases/latest";
-// where its zip has to come from
+// where its download has to come from
 const char kDownloads[] = "https://github.com/cgpartlow/Gunvalkyrie-XBERecomp/releases/download/";
 constexpr uint32_t kMostBytes = 1u << 30;
+#ifdef _WIN32
+const char kExeName[] = "Gunvalkyrie.exe";
+bool IsOurs(const std::string& file) {  // of a release's downloads, this build's
+    return file.size() > 4 && file.compare(file.size() - 4, 4, ".zip") == 0 && file.find("Gunvalkyrie") != std::string::npos;
+}
+#else
+const char kExeName[] = "Gunvalkyrie";
+bool IsOurs(const std::string& file) {
+    return file.size() > 7 && file.compare(file.size() - 7, 7, ".tar.gz") == 0 &&
+           file.find("Gunvalkyrie") != std::string::npos && file.find("Linux-Native") != std::string::npos;
+}
+#endif
 constexpr auto kStartWait = std::chrono::milliseconds(4000);  // the game does not wait longer than this for GitHub
 
 fs::path Dir() { return app::ExeDir(); }
@@ -53,6 +75,7 @@ fs::path WorkDir() { return Dir() / "update"; }
 
 // one process at a time in update\: a copy of the game started while another installs must not tidy it away. Let go when
 // the process ends
+#ifdef _WIN32
 bool OnlyOne(DWORD wait_ms) {
     static HANDLE lock = CreateMutexW(nullptr, FALSE, L"Gunvalkyrie-Update");
     DWORD got = lock ? WaitForSingleObject(lock, wait_ms) : WAIT_FAILED;
@@ -62,6 +85,24 @@ void LetGo() {
     static HANDLE lock = OpenMutexW(SYNCHRONIZE | MUTEX_MODIFY_STATE, FALSE, L"Gunvalkyrie-Update");
     if (lock) ReleaseMutex(lock);
 }
+#else
+int LockFile() {
+    static const int file = open((Dir() / "logs" / "update.lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    return file;
+}
+bool OnlyOne(DWORD wait_ms) {
+    if (LockFile() < 0) return true;  // a folder that can't be written to: Install says so
+    for (DWORD waited = 0; flock(LockFile(), LOCK_EX | LOCK_NB); waited += 50) {
+        if (waited >= wait_ms) return false;
+        Sleep(50);
+    }
+    return true;
+}
+void LetGo() {
+    if (LockFile() >= 0) flock(LockFile(), LOCK_UN);
+}
+unsigned long GetLastError() { return (unsigned long)errno; }
+#endif
 
 std::wstring Wide(const std::string& s) { return std::wstring(s.begin(), s.end()); }
 
@@ -184,7 +225,7 @@ bool Ask(Release& out, bool& ok, uint32_t timeout_ms) {
         return false;
     }
     if (!ReadRelease(std::string(bytes.begin(), bytes.end()), out)) {
-        LOGW("update: the newest release has no zip to update from");
+        LOGW("update: the newest release has no download to update from");
         ok = false;
         return false;
     }
@@ -265,12 +306,70 @@ bool SafeName(const std::string& name) {
 fs::path Place(const std::string& name) {
     if (name == "shaders.list") return fs::path("shader_lists") / "release.list";
     if (name == "pipelines.list") return fs::path("pipeline_lists") / "release.list";
-    if (name == "Gunvalkyrie.exe") {
+    if (name == kExeName) {
+#ifdef _WIN32
         wchar_t exe[MAX_PATH];
         GetModuleFileNameW(nullptr, exe, MAX_PATH);
         return fs::path(exe).filename();
+#else
+        return linuxhost::Exe().filename();
+#endif
     }
     return fs::path(name);
+}
+
+// what a release's download holds
+struct Packed {
+    std::string name;
+    uint64_t size = 0;
+    bool program = false;  // on Linux it needs the right to run
+    size_t at = 0;         // for Unpack
+};
+#ifdef _WIN32
+struct Archive {
+    std::vector<uint8_t> bytes;
+    std::vector<zip::Entry> entries;
+
+    bool Open(std::vector<Packed>& out) {
+        if (!zip::List(bytes, entries)) return false;
+        for (size_t i = 0; i < entries.size(); i++) out.push_back({entries[i].name, entries[i].size, false, i});
+        return true;
+    }
+    bool Unpack(const Packed& p, std::vector<uint8_t>& to) { return zip::Extract(bytes, entries[p.at], to); }
+};
+#else
+struct Archive {
+    std::vector<uint8_t> bytes;
+
+    // without the folder everything is in
+    bool Open(std::vector<Packed>& out) {
+        std::vector<uint8_t> tar;
+        std::vector<tar::Entry> entries;
+        if (!tar::Unzip(bytes, tar) || !tar::List(tar, entries)) return false;
+        bytes.swap(tar);
+        const std::string folder = entries[0].name.substr(0, entries[0].name.find('/') + 1);
+        for (const tar::Entry& e : entries) {
+            if (folder.empty() || e.name.rfind(folder, 0) != 0) return false;
+            if (e.name.size() > folder.size()) out.push_back({e.name.substr(folder.size()), e.size, e.program, e.at});
+        }
+        return true;
+    }
+    bool Unpack(const Packed& p, std::vector<uint8_t>& to) {
+        to.assign(bytes.begin() + long(p.at), bytes.begin() + long(p.at + p.size));
+        return true;
+    }
+};
+#endif
+
+uint64_t RoomLeft() {
+#ifdef _WIN32
+    ULARGE_INTEGER room{};
+    return GetDiskFreeSpaceExW(Dir().c_str(), &room, nullptr, nullptr) ? room.QuadPart : ~0ull;
+#else
+    std::error_code ec;
+    fs::space_info room = fs::space(Dir(), ec);
+    return ec ? ~0ull : uint64_t(room.available);
+#endif
 }
 
 // the player's own, whatever a zip holds
@@ -357,7 +456,8 @@ bool Install(Job& job) {
     fs::remove(WorkDir() / "new" / "test", ec);
 
     Step(job, L"Downloading", true);
-    std::vector<uint8_t> zip;
+    Archive archive;
+    std::vector<uint8_t>& zip = archive.bytes;
     zip.reserve(r.bytes);
     if (!Fetch(Wide(r.url).c_str(), zip, job.cancelled, [&](size_t got) { Share(job, double(got) / r.bytes); })) {
         job.error = L"The download failed. Check your internet connection.";
@@ -372,17 +472,19 @@ bool Install(Job& job) {
         return false;
     }
 
-    std::vector<zip::Entry> entries;
+    std::vector<Packed> entries;
     bool exe = false;
     uint64_t total = 0, done = 0;
-    if (zip::List(zip, entries)) {
-        for (const zip::Entry& e : entries) {
+    if (!archive.Open(entries)) {
+        entries.clear();
+    } else {
+        for (const Packed& e : entries) {
             if (!SafeName(e.name)) {
-                LOGE("update: the zip has a file this does not unpack: %s", e.name.c_str());
+                LOGE("update: the download has a file this does not unpack: %s", e.name.c_str());
                 entries.clear();
                 break;
             }
-            exe |= e.name == "Gunvalkyrie.exe";
+            exe |= e.name == kExeName;
             total += e.size;
         }
     }
@@ -390,24 +492,26 @@ bool Install(Job& job) {
         job.error = L"Couldn't install the update. You can download it from GitHub instead.";
         return false;
     }
-    ULARGE_INTEGER room{};
-    if (GetDiskFreeSpaceExW(Dir().c_str(), &room, nullptr, nullptr) && room.QuadPart < total + (64ull << 20)) {
+    if (RoomLeft() < total + (64ull << 20)) {
         job.error = L"Not enough disk space. The update needs " +
                     Wide(std::to_string((total >> 20) + 64)) + L" MB.";
         return false;
     }
     Step(job, L"Unpacking");
     std::vector<fs::path> files;
-    for (const zip::Entry& e : entries) {
+    for (const Packed& e : entries) {
         if (job.cancelled) return false;
         if (e.name.back() == '/' || Kept(e.name) || e.name == "version.txt") continue;
         std::vector<uint8_t> bytes;
         fs::path to = Place(e.name);
-        if (!zip::Extract(zip, e, bytes) || !WriteAll(WorkDir() / "new" / to, bytes)) {
+        if (!archive.Unpack(e, bytes) || !WriteAll(WorkDir() / "new" / to, bytes)) {
             LOGE("update: %s was not unpacked", e.name.c_str());
             job.error = L"Couldn't install the update. You can download it from GitHub instead.";
             return false;
         }
+#ifndef _WIN32
+        if (e.program) fs::permissions(WorkDir() / "new" / to, fs::perms(0755), ec);
+#endif
         files.push_back(to);
         Share(job, double(done += e.size) / double(std::max<uint64_t>(total, 1)));
     }
@@ -419,7 +523,7 @@ bool Install(Job& job) {
 
     job.placing = true;
     Step(job, L"Installing");
-    fs::path self = Place("Gunvalkyrie.exe");  // last: until then the exe that starts is one that can put things right
+    fs::path self = Place(kExeName);  // last: until then the exe that starts is one that can put things right
     std::stable_partition(files.begin(), files.end(), [&](const fs::path& f) { return f != self; });
     std::vector<fs::path> added;
     size_t placed = 0;
@@ -442,6 +546,17 @@ bool Install(Job& job) {
     return true;
 }
 
+#ifndef _WIN32
+// never comes back from a start that works
+bool StartGame(const char* argument) {
+    linuxhost::Restart({argument});
+    return false;
+}
+[[noreturn]] void ExitProcess(int code) {
+    logx::Flush();
+    std::_Exit(code);
+}
+#else
 bool StartGame(const wchar_t* arguments) {
     wchar_t exe[MAX_PATH];
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
@@ -457,6 +572,7 @@ bool StartGame(const wchar_t* arguments) {
     CloseHandle(pi.hThread);
     return true;
 }
+#endif
 
 // behind the progress window; starts the new version and ends this one, or says why not and returns
 void Update(const Release& release) {
@@ -477,7 +593,11 @@ void Update(const Release& release) {
     std::error_code ec;
     if (job.ok) {
         logx::Flush();
+#ifdef _WIN32
         if (!StartGame(L" --updated"))
+#else
+        if (!StartGame("--updated"))
+#endif
             ToolMessage(nullptr, L"Update installed. Please start the game again.", MB_OK);
         ExitProcess(0);
     }
@@ -563,10 +683,8 @@ bool ReadRelease(const std::string& text, Release& out) {
                     else if (key == "digest") digest = value;
                     else if (key == "size") size = value;
                 });
-                bool zip = file.size() > 4 && file.compare(file.size() - 4, 4, ".zip") == 0 &&
-                           file.find("Gunvalkyrie") != std::string::npos;
                 unsigned long long bytes = std::strtoull(size.c_str(), nullptr, 10);
-                if (!zip || !out.url.empty() || url.rfind(kDownloads, 0) != 0 || digest.rfind("sha256:", 0) != 0 ||
+                if (!IsOurs(file) || !out.url.empty() || url.rfind(kDownloads, 0) != 0 || digest.rfind("sha256:", 0) != 0 ||
                     digest.size() != 7 + 64 || !bytes || bytes > kMostBytes)
                     return;
                 out.url = url, out.sha256 = digest.substr(7), out.bytes = uint32_t(bytes);
@@ -628,22 +746,30 @@ void InstallUpdate() {
     LOGR("update: the game closes to install %s", NewVersion().c_str());
     logx::Flush();
     // --relaunched: its log carries on the game's
+#ifdef _WIN32
     if (StartGame(L" --update --relaunched")) PostMessageW(static_cast<HWND>(app::Window()), WM_CLOSE, 0, 0);
+#else
+    linuxhost::CloseAndRestart({"--update", "--relaunched"});
+#endif
 }
 
 void UpdateAtStart() {
     if (app::Instance() > 1) return;  // a second copy leaves the first one's files alone
     Recover();
     if (OwnVersion().empty()) return;
-    const wchar_t* line = GetCommandLineW();
-    if (std::wcsstr(line, L"--update ")) {  // the quick menu's INSTALL, already agreed to
+#ifdef _WIN32
+    const bool asked = std::wcsstr(GetCommandLineW(), L"--update ") != nullptr, plain = __argc <= 1;
+#else
+    const bool asked = linuxhost::HasArg("--update"), plain = linuxhost::Args().empty();
+#endif
+    if (asked) {  // the quick menu's INSTALL, already agreed to
         Release found;
         bool ok = false;
         if (Ask(found, ok, 15000)) return Update(found);
         ToolMessage(nullptr, ok ? L"You have the latest version." : L"Couldn't connect to GitHub.", MB_OK);
         return;
     }
-    if (__argc > 1) return;  // started again by itself, or with a file to open
+    if (!plain) return;  // started again by itself, or with a file to open
     if (g_check_updates == 0) AskFirst();
     if (g_check_updates != 1) return;
     CheckForUpdate();

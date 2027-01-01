@@ -271,9 +271,99 @@ def screen(game, name):
     return a
 
 
-def painting(game, number):
-    """one of the opening's, stored square and shown 4:3"""
-    return texture(game.read('data/xbox/Opening/spr_op_2d.spr'), number)
+def spread(v, w, r):
+    """each place's sum with those up to r away, across and down"""
+    def runs(row):
+        s, out, n = [0.0], [], len(row)
+        for q in row:
+            s.append(s[-1] + q)
+        return [s[min(i + r + 1, n)] - s[max(i - r, 0)] for i in range(n)]
+    rows = [runs(v[i:i + w]) for i in range(0, len(v), w)]
+    return [q for row in zip(*map(runs, zip(*rows))) for q in row]
+
+
+def grown(m, w, r):
+    return [q > .5 for q in spread(m, w, r)]
+
+
+def filled(planes, gaps, w):
+    """the gaps from what is round them: averages of ever larger squares, then smoothed"""
+    out = []
+    for p in planes:
+        levels = [([0.0 if g else q for q, g in zip(p, gaps)], [0.0 if g else 1.0 for g in gaps], w, len(p) // w)]
+        while min(levels[-1][2:]) > 2:
+            c, k, lw, lh = levels[-1]
+            nw, nh = (lw + 1) // 2, (lh + 1) // 2
+            c2, k2 = [0.0] * (nw * nh), [0.0] * (nw * nh)
+            for i, (q, n) in enumerate(zip(c, k)):
+                j = i // lw // 2 * nw + i % lw // 2
+                c2[j] += q
+                k2[j] += n
+            levels.append((c2, k2, nw, nh))
+        up, uw = [0.0], 0
+        for c, k, lw, lh in reversed(levels):
+            up = [q / n if n else up[i // lw // 2 * uw + i % lw // 2] if uw else 0.0 for i, (q, n) in enumerate(zip(c, k))]
+            uw = lw
+        todo = [i for i, g in enumerate(gaps) if g]
+        for _ in range(40):
+            for i in todo:
+                up[i] = (up[i - 1] + up[i + 1] + up[i - w] + up[i + w]) / 4
+        out.append(up)
+    return out
+
+
+def without_words(a):
+    """The words MISSION CLEAR!! off their screen. They are see-through: the letters tint what is under them and their
+    outline halves it, so most of the painting can be worked out, and only the edges between are filled in."""
+    X, Y, W, H = 48, 100, 346, 88
+    c = [[v for row in p[Y:Y + H] for v in row[X:X + W]] for p in a[2:5]]
+    light = lambda p: [.3 * r + .59 * g + .11 * b for r, g, b in zip(*p)]
+    n = range(W * H)
+    let = [r > 150 and r - g > 85 and 18 <= i % W < 328 and 16 <= i // W < 71 for i, (r, g) in enumerate(zip(c[0], c[1]))]
+    edge = grown([not q for q in let], W, 1)
+    inner = [p and not q for p, q in zip(let, edge)]
+    near, zone, wide = (grown(let, W, r) for r in (2, 3, 4))
+    ones = spread([1] * len(let), W, 3)
+    dark = light(c)
+    base = filled(c, wide, W)
+    for _ in range(2):
+        tint = [[q / o for q, o in zip(spread([v / max(g, 4) for v, g in zip(p, base[1])], W, 3), ones)] for p in base]
+        lit = light(base)
+        out, gaps = [list(p) for p in c], [False] * len(let)
+        for i in n:
+            if inner[i]:
+                g = min(max(12 + (c[1][i] - 44) * 1.262, 2), 255)
+                for k in range(3):
+                    out[k][i] = tint[k][i] * g
+            elif zone[i]:
+                gaps[i] = let[i] or c[0][i] - c[1][i] > 1.35 * (tint[0][i] - 1) * c[1][i] + 10
+                s = min(max(lit[i] / max(dark[i], 1), 1), 2)
+                if near[i] and s > 1.6:
+                    s = 2
+                for k in range(3):
+                    out[k][i] = c[k][i] * s
+        # the letters brought to the level of what is known beside them
+        for r in (10, 4):
+            twice = lambda v: spread(spread(v, W, r), W, r)
+            known = [not (p or q) for p, q in zip(inner, gaps)]
+            ni, nk = twice(inner), twice(known)
+            for p in out:
+                mi, mk = twice([v * q for v, q in zip(p, inner)]), twice([v * q for v, q in zip(p, known)])
+                for i in n:
+                    if inner[i]:
+                        f = (mk[i] / max(nk[i], 1e-3) + 4) / (mi[i] / max(ni[i], 1e-3) + 4)
+                        p[i] = min(p[i] * min(max(f, .6), 1.9), 255)
+        base = filled(out, gaps, W)
+    # the colour of what is round each place, its own light
+    lit = light(base)
+    soft = [spread(spread(p, W, 5), W, 5) for p in base]
+    mean = light(soft)
+    for p, s, plane in zip(base, soft, a[2:5]):
+        for y in range(H):
+            row = list(plane[Y + y])
+            row[X:X + W] = [min(lit[i] * s[i] / max(mean[i], 1), 255) if wide[i] else p[i] for i in range(y * W, y * W + W)]
+            plane[Y + y] = row
+    return a
 
 
 def main(out, port, prefix='', *only):
@@ -287,24 +377,32 @@ def main(out, port, prefix='', *only):
     name = lambda w: resize(words, w, round(w * words[1] / words[0]))
 
     def portrait():
-        """Kelly in her blue suit with the white armour, as on the box: the results of a mission"""
-        a = plain(600, 900, 255)
-        lay(a, resize(crop(screen(game, 'results_k1'), 136, 30, 496, 480), 600, 750), 0, 0)
-        dim(a, 660, 750, 0)
-        lay(a, name(540), 30, 772)
+        """the painting on the game's box, from the MISSION CLEAR screen, its top mirrored and darkened under the name"""
+        b = resize(crop(without_words(screen(game, 'missionclear')), 205, 0, 625, 480), 600, 686)
+        a = [600, 900, *([list(r) for r in p[213::-1] + p] for p in b[2:])]
+        for j in range(290):
+            t = max(0, (j - 60) / 230)
+            t *= t * (3 - 2 * t)
+            for p in a[2:5]:
+                p[j] = [v * t for v in p[j]]
+        lay(a, name(560), 20, 62)
         return a
 
     def wide():
-        """the comet over Westminster"""
-        a = resize(crop(painting(game, 10), 0, 8, 512, 327), 920, 430)
-        dim(a, 230, 430, .30)
-        lay(a, name(640), 140, 306)
+        """Kelly and Saburouta, from a stage's loading screen, between its words"""
+        a = resize(crop(screen(game, 'load_st1'), 40, 118, 630, 394), 920, 430)
+        dim(a, 220, 430, .25)
+        lay(a, name(500), 390, 322)
         return a
 
     def hero():
-        """London with its airships, darker below, where Steam lays the logo"""
-        a = resize(crop(painting(game, 6), 0, 60, 512, 280), 1280, 413)
-        dim(a, 90, 413, .38)
+        """the same two, to the right out of the black: Steam lays the logo at the left and its own icons at the top right"""
+        a = plain(1280, 413, 255)
+        b = resize(crop(screen(game, 'load_st1'), 0, 124, 515, 330), 1030, 413)
+        for p in b[2:5]:
+            for row in p:
+                row[:200] = [v * (t := i / 200) * t * (3 - 2 * t) for i, v in enumerate(row[:200])]
+        lay(a, b, 250, 0)
         return a
 
     def logo():

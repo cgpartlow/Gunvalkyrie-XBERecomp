@@ -9,6 +9,8 @@ the repository's `art/blender`, in the manner of the game's menus. None of the g
 - `work.png`: a window with a progress bar.
 - `parts.png`: what lights up, moves or comes more than once: the light in the tubes, buttons, lamps, switches, key caps, the
   gauge's needle.
+- `steam_name.png`: the game's name on the pictures **SYSTEM > STEAM** makes for the Steam library (the same as
+  `linux/steam/words.png`).
 
 They are drawn for a screen 2160 pixels high and fitted to the player's as the game starts. The letters are not in them,
 but for the maker's plates: those are drawn over them in Eden Mills (the `fonts` folder).

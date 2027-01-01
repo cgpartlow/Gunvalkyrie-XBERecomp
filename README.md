@@ -76,7 +76,29 @@ Menus, HUD, briefings and text, sharp at any resolution, made on your own PC fro
 </tr>
 </table>
 
-## What's New in 1.0.1
+## What's New in 1.0.3
+
+**New**
+- **Add to Steam** from the quick menu, on Windows and with Linux Native, with artwork made from your own copy of the game. See [Add to Steam](#add-to-steam).
+- **Exit Game** in the quick menu. Both are on its new **SYSTEM** page, where the updates are now too.
+- **Linux Native** updates itself and builds the upscaled UI, as on Windows.
+
+**Changed**
+- New Steam artwork, in the Linux Proton launcher too: the painting from the game's box, and Kelly and Saburouta together.
+
+**Fixed**
+- The first start on Windows could stop with "Setup failed" on a PC without Microsoft's Visual C++ runtime.
+
+<details>
+<summary><b>What was new in 1.0.2</b></summary>
+
+**Fixed**
+- Loading screens could flicker as they came up.
+
+</details>
+
+<details>
+<summary><b>What was new in 1.0.1</b></summary>
 
 **New**
 - **Linux Native** (experimental): the game as a Linux program, without Wine or Proton. See [Linux Native](#linux-native).
@@ -91,6 +113,8 @@ Menus, HUD, briefings and text, sharp at any resolution, made on your own PC fro
 - Naglfar's Pit's water could turn black on the first visit, or after changing the render scale or MSAA there.
 - Naglfar's Pit's water had a grid of squares with the Vulkan renderer at render scales above 100%.
 - Save times were in UTC instead of your local time.
+
+</details>
 
 <details>
 <summary><b>What was new in 1.0.0</b></summary>
@@ -133,9 +157,9 @@ The latest version can be downloaded from the [Releases](../../releases) page. T
 
 | | Download | Best for |
 |---|---|---|
-| **Windows** | `Gunvalkyrie-XBERecomp.v1.0.2.zip` | Windows PCs |
+| **Windows** | `Gunvalkyrie-XBERecomp.v1.0.3.zip` | Windows PCs |
 | **Linux Proton** | `Gunvalkyrie-XBERecomp-Linux-Proton.tar.gz` | Steam Deck and Linux, with every feature. Start here if you're not sure. |
-| **Linux Native** (experimental) | `Gunvalkyrie-XBERecomp-Linux-Native.v1.0.2.tar.gz` | Trying the game on Linux without Wine or Proton |
+| **Linux Native** (experimental) | `Gunvalkyrie-XBERecomp-Linux-Native.v1.0.3.tar.gz` | Trying the game on Linux without Wine or Proton |
 
 ### Windows
 1. Extract the zip anywhere you like.
@@ -167,7 +191,17 @@ This download is the game as a Linux program. It is new and experimental: if it 
 2. Put your game files in the `assets` folder, as on Windows, or choose them when the game asks.
 3. Run `Gunvalkyrie`. The first start compiles the game's code, which takes a minute or two.
 
-It draws with Vulkan alone and needs a graphics card with Vulkan 1.3, and Ubuntu 22.04, Debian 12 or newer (glibc 2.35). It doesn't update itself, add itself to Steam or build the upscaled UI yet. A UI built on Windows works: copy its `textures/generated` folder over. Its source is on the [native-linux](../../tree/native-linux) branch.
+It draws with Vulkan alone and needs a graphics card with Vulkan 1.3, and Ubuntu 22.04, Debian 12 or newer (glibc 2.35). From 1.0.3 it updates itself and builds the upscaled UI, as on Windows; both download through the system's libcurl, which nearly every distribution has. To play it in Gaming Mode, see [Add to Steam](#add-to-steam).
+
+### Add to Steam
+From 1.0.3, on Windows and with Linux Native: open the quick menu (**F1**, or **Back + Start**), go to **SYSTEM > STEAM** and choose **ADD**. Restart Steam to see the game in your library. If it isn't there, close Steam completely, start the game from its folder and add it again.
+
+- Its artwork is made on your PC from your own copy of the game. Artwork you have set yourself is kept.
+- If you move the game to another folder, start it there and choose **UPDATE**.
+- **REMOVE** takes the game out again.
+- Your other non-Steam games are left as they are, and the list as it was is kept beside it as `shortcuts.vdf.bak`.
+
+With Linux Proton, use the launcher's **STEAM** tab instead. On Linux, Steam installed as a Flatpak is not supported.
 
 ### Your Saves
 Saves are in the `saves` folder beside the game. Copy that folder to back them up or take them to another PC.
@@ -210,7 +244,7 @@ Press **F1**, or **Back + Start** on a controller, at any time, or choose **PC G
 | **KEYS** | The keyboard's and mouse's bindings: two keys (or mouse buttons, or the wheel) for each of the controller's buttons and stick directions, and for the quick menu |
 | **BUTTONS** | The controller's buttons swapped round: which of its buttons each of the game's buttons comes from |
 | **DEBUG** | Stage select, god mode, water ripples |
-| **UPDATES** | Check for new versions at startup or now, and install one |
+| **SYSTEM** | Add the game to Steam, check for new versions at startup or now, install one, exit the game |
 
 A controller, the keyboard (arrows, Enter, Q and E for the pages, Esc to close) or the mouse works it, and every change is applied and saved at once. The game stands still while it is open (paused, still drawn behind the menu) and gets no input, nor after it closes until every button and key is let go.
 
@@ -284,7 +318,7 @@ The first time you start a release, it asks whether to check for new versions wh
 
 An update is checked against the SHA-256 GitHub lists for it before anything is touched, then replaces the port's files and starts the game again. Your saves, settings, game files, textures and shader lists are kept, and if a file can't be replaced the old version is put back. The new version may then prepare the game's code once, as on the first start. Pre-releases are never offered.
 
-**UPDATES** in the quick menu turns the check on or off (**CHECK AT STARTUP**), checks at once (**CHECK NOW**) and installs what it found. Versions up to 0.9.9 have no updater: get the next one from the releases page by hand.
+**SYSTEM** in the quick menu turns the check on or off (**CHECK FOR UPDATES AT STARTUP**), checks at once (**CHECK FOR UPDATES**) and installs what it found. Versions up to 0.9.9, and Linux Native up to 1.0.2, have no updater: get the next one from the releases page by hand.
 
 </details>
 

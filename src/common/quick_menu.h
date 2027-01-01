@@ -11,6 +11,13 @@
 
 namespace gv {
 
+// what a row opens over the menu, for more than a yes or no: words and buttons that may change while it is up
+struct QuickDialog {
+    void (*opened)();
+    std::string (*text)();
+    std::vector<std::string> (*buttons)();  // the last one closes it, as B and Esc do; none while it is at work
+    bool (*press)(const std::string& button);  // false closes it
+};
 // a setting on a page: Left and Right step it; with `confirm`, A asks that and runs `run` on yes
 struct QuickRow {
     std::string label;
@@ -20,6 +27,7 @@ struct QuickRow {
     void (*run)() = nullptr;
     bool (*shown)() = nullptr;  // on the page only while this says so
     bool toggle = false;           // its values are ON and OFF alone: drawn as a switch
+    const QuickDialog* dialog = nullptr;  // A opens it
     float (*level)() = nullptr;    // how far up its range it is, 0 to 1: drawn as a row of lamps too
 };
 // a page of settings, or the keyboard's and mouse's keys (pc_controls.h), or the controller's buttons

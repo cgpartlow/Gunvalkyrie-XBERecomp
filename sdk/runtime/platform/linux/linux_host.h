@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <string>
 #include <vector>
@@ -73,6 +74,8 @@ bool HasArg(const char* name);
 std::string ArgAfter(const char* name);  // the one after it, empty without
 // the program again from the start with these arguments; returns only when that fails
 void Restart(std::vector<std::string> args);
+void CloseAndRestart(std::vector<std::string> args);  // any thread: closes the game first
+std::filesystem::path Exe();  // as it was at the start, though an update has since put another in its place
 bool InitVideo();  // main thread: SDL's windows, once; false without a display
 
 std::string OsName();
