@@ -271,11 +271,6 @@ def screen(game, name):
     return a
 
 
-def painting(game, number):
-    """one of the opening's, stored square and shown 4:3"""
-    return texture(game.read('data/xbox/Opening/spr_op_2d.spr'), number)
-
-
 def spread(v, w, r):
     """each place's sum with those up to r away, across and down"""
     def runs(row):
@@ -401,9 +396,13 @@ def main(out, port, prefix='', *only):
         return a
 
     def hero():
-        """London with its airships, darker below, where Steam lays the logo"""
-        a = resize(crop(painting(game, 6), 0, 60, 512, 280), 1280, 413)
-        dim(a, 90, 413, .38)
+        """the same two, to the right out of the black: Steam lays the logo at the left and its own icons at the top right"""
+        a = plain(1280, 413, 255)
+        b = resize(crop(screen(game, 'load_st1'), 0, 124, 515, 330), 1030, 413)
+        for p in b[2:5]:
+            for row in p:
+                row[:200] = [v * (t := i / 200) * t * (3 - 2 * t) for i, v in enumerate(row[:200])]
+        lay(a, b, 250, 0)
         return a
 
     def logo():

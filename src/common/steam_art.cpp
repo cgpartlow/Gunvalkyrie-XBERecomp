@@ -312,7 +312,7 @@ bool Texture(const std::string& file, int number, Image& out) {
 
 bool MakeSteamPictures(std::vector<SteamPicture>& out) {
     out.clear();
-    Image clear, partners, london, emblem, words;
+    Image clear, partners, emblem, words;
     uint32_t w = 0, h = 0;
     std::vector<uint8_t> bgra;
     const fs::path name_file = FontsDir().parent_path() / "art" / "steam_name.png";  // as ui_art.cpp finds the folder
@@ -320,9 +320,9 @@ bool MakeSteamPictures(std::vector<SteamPicture>& out) {
     if (ok) words = FromBytes(w, h, bgra);
     else LOGE("steam: the art folder has no steam_name.png");
     ok = ok && Texture("spr_missionclear.spr", 0, clear) && Texture("spr_load_st1.spr", 0, partners) &&
-         Texture("Opening\\spr_op_2d.spr", 6, london) && Texture("spr_gamefix.spr", 1, emblem);
+         Texture("spr_gamefix.spr", 1, emblem);
     // where each is cut from, as in the North American release
-    ok = ok && clear.w >= 640 && clear.h >= 960 && partners.w >= 640 && partners.h >= 960 && london.w == 512 && emblem.w == 512;
+    ok = ok && clear.w >= 640 && clear.h >= 960 && partners.w >= 640 && partners.h >= 960 && emblem.w == 512;
     if (!ok) return false;
     emblem = Crop(emblem, 416, 233, 505, 312);
     auto name = [&](int width) { return Resize(words, width, int(std::lround(double(width) * words.h / words.w))); };
@@ -349,13 +349,19 @@ bool MakeSteamPictures(std::vector<SteamPicture>& out) {
     Lay(portrait, name(560), 20, 62);
     out.push_back(Picture("p", portrait));
     // Kelly and Saburouta, from a stage's loading screen, between its words
-    Image wide = Resize(Crop(screen(partners), 40, 118, 630, 394), 920, 430);
+    partners = screen(partners);
+    Image wide = Resize(Crop(partners, 40, 118, 630, 394), 920, 430);
     Dim(wide, 220, 430, 0.25f);
     Lay(wide, name(500), 390, 322);
     out.push_back(Picture("", wide));
-    // London with its airships, darker below, where Steam lays the logo
-    Image hero = Resize(Crop(london, 0, 60, 512, 280), 1280, 413);
-    Dim(hero, 90, 413, 0.38f);
+    // the same two, to the right out of the black: Steam lays the logo at the left and its own icons at the top right
+    Image hero(1280, 413, 255), both = Resize(Crop(partners, 0, 124, 515, 330), 1030, 413);
+    for (int y = 0; y < both.h; y++)
+        for (int x = 0; x < 200; x++) {
+            const float t = float(x) / 200;
+            for (int c = 0; c < 3; c++) both.At(x, y)[c] *= t * t * (3 - 2 * t);
+        }
+    Lay(hero, both, 250, 0);
     out.push_back(Picture("_hero", hero));
     Image logo(960, 200, 0);
     Lay(logo, Resize(emblem, 214, 190), 0, 5);
