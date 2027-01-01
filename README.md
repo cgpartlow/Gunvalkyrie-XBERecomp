@@ -76,7 +76,29 @@ Menus, HUD, briefings and text, sharp at any resolution, made on your own PC fro
 </tr>
 </table>
 
-## What's New in 1.0.1
+## What's New in 1.0.3
+
+**New**
+- **Add to Steam** from the quick menu, on Windows and with Linux Native, with artwork made from your own copy of the game. See [Add to Steam](#add-to-steam).
+- **Exit Game** in the quick menu. Both are on its new **SYSTEM** page, where the updates are now too.
+- **Linux Native** updates itself and builds the upscaled UI, as on Windows.
+
+**Changed**
+- New Steam artwork, in the Linux Proton launcher too: the painting from the game's box, and Kelly and Saburouta together.
+
+**Fixed**
+- The first start on Windows could stop with "Setup failed" on a PC without Microsoft's Visual C++ runtime.
+
+<details>
+<summary><b>What was new in 1.0.2</b></summary>
+
+**Fixed**
+- Loading screens could flicker as they came up.
+
+</details>
+
+<details>
+<summary><b>What was new in 1.0.1</b></summary>
 
 **New**
 - **Linux Native** (experimental): the game as a Linux program, without Wine or Proton. See [Linux Native](#linux-native).
@@ -91,6 +113,8 @@ Menus, HUD, briefings and text, sharp at any resolution, made on your own PC fro
 - Naglfar's Pit's water could turn black on the first visit, or after changing the render scale or MSAA there.
 - Naglfar's Pit's water had a grid of squares with the Vulkan renderer at render scales above 100%.
 - Save times were in UTC instead of your local time.
+
+</details>
 
 <details>
 <summary><b>What was new in 1.0.0</b></summary>
@@ -133,9 +157,9 @@ The latest version can be downloaded from the [Releases](../../releases) page. T
 
 | | Download | Best for |
 |---|---|---|
-| **Windows** | `Gunvalkyrie-XBERecomp.v1.0.2.zip` | Windows PCs |
+| **Windows** | `Gunvalkyrie-XBERecomp.v1.0.3.zip` | Windows PCs |
 | **Linux Proton** | `Gunvalkyrie-XBERecomp-Linux-Proton.tar.gz` | Steam Deck and Linux, with every feature. Start here if you're not sure. |
-| **Linux Native** (experimental) | `Gunvalkyrie-XBERecomp-Linux-Native.v1.0.2.tar.gz` | Trying the game on Linux without Wine or Proton |
+| **Linux Native** (experimental) | `Gunvalkyrie-XBERecomp-Linux-Native.v1.0.3.tar.gz` | Trying the game on Linux without Wine or Proton |
 
 ### Windows
 1. Extract the zip anywhere you like.

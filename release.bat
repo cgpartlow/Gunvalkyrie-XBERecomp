@@ -39,9 +39,10 @@ rem an empty assets folder beside the exe, where the game (files or .iso) goes
 rd /s /q "%OUT%\release" 2>nul
 mkdir "%OUT%\release\assets"
 rem only the runtime DLLs the executables import; xbe_recomp.exe needs its own copy, Windows only looks beside the
-rem exe it starts
+rem exe it starts. msvcp140.dll needs vcruntime140_1.dll too: without it the setup stops on a PC that has no Visual C++
+rem runtime of its own
 del /q "%OUT%\compiler\*.dll" 2>nul
-for %%f in (msvcp140 vcruntime140) do copy /y "%VCRUNTIME%\%%f.dll" "%OUT%\compiler\" >nul
+for %%f in (msvcp140 vcruntime140 vcruntime140_1) do copy /y "%VCRUNTIME%\%%f.dll" "%OUT%\compiler\" >nul
 rem the compiler folder without its work folder: no game code goes in the zip, the first start builds it; DXC's
 rem dxcompiler.dll and dxil.dll, which the Vulkan renderer compiles its shaders with (the build copies them beside the
 rem exe); the fonts, the upscaled UI's among them (IPA Font License, see fonts\README.md); the pictures the port's own
